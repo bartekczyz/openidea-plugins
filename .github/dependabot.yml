@@ -9,6 +9,9 @@ updates:
 
   - package-ecosystem: cargo
     directories: ["/plugins/*"]
+    # The SDK moves with the CLI and CI: see the README recipe "Bump the SDK version".
+    ignore:
+      - dependency-name: openidea-plugin
     schedule:
       interval: weekly
     commit-message:
