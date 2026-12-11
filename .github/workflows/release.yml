@@ -2,8 +2,9 @@ name: release
 
 # A <name>-v<version> tag builds, signs and publishes plugins/<name>, then opens the registry PR.
 # release-please dispatches this workflow on the tag it creates (tags pushed with GITHUB_TOKEN
-# start no workflow). Running it again for a tag is safe: the asset is replaced and the registry
-# branch force-pushed.
+# start no workflow). Running it again for a tag is safe: a package already on the release is
+# reused, never rebuilt (its checksum may be in the registry), an open registry PR is updated
+# and a version the registry already lists is skipped.
 on:
   push:
     tags: ["*-v*"]
@@ -64,7 +65,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+      - name: Reuse a package already on the release
+        run: |
+          package="$PUBLISHER.$NAME-$VERSION.oiplugin"
+          if gh release download "$GITHUB_REF_NAME" --pattern "$package" 2>/dev/null; then
+            echo "Reusing $package from release $GITHUB_REF_NAME"
+            echo "REUSED=true" >> "$GITHUB_ENV"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Fill change-notes from commits since the previous release
+        if: env.REUSED != 'true'
         run: |
           previous=$(git describe --tags --abbrev=0 --match "$NAME-v*" "$GITHUB_REF_NAME^" 2>/dev/null || true)
           [ -n "$previous" ] || exit 0
@@ -76,12 +88,14 @@ jobs:
           mv "$RUNNER_TEMP/plugin.toml" "plugins/$NAME/plugin.toml"
 
       - name: Test and build
+        if: env.REUSED != 'true'
         working-directory: plugins/${{ env.NAME }}
         run: |
           cargo test
           openidea-plugin build
 
-      - name: Pack and check
+      - name: Pack
+        if: env.REUSED != 'true'
         run: |
           if [ -z "$OIPLUGIN_KEY" ]; then
             echo "::error::the OIPLUGIN_KEY secret is not set"
@@ -93,15 +107,18 @@ jobs:
           openidea-plugin pack "plugins/$NAME" --key "$key" --publisher "$PUBLISHER" || status=$?
           rm -f "$key"
           [ "$status" = 0 ] || exit "$status"
-          openidea-plugin check "$PUBLISHER.$NAME-$VERSION.oiplugin"
         env:
           OIPLUGIN_KEY: ${{ secrets.OIPLUGIN_KEY }}
 
+      - name: Check package
+        run: openidea-plugin check "$PUBLISHER.$NAME-$VERSION.oiplugin"
+
       - name: Create GitHub release
+        if: env.REUSED != 'true'
         run: |
           package="$PUBLISHER.$NAME-$VERSION.oiplugin"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$package" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$package"
           else
             gh release create "$GITHUB_REF_NAME" "$package" --title "$NAME $VERSION" --generate-notes
           fi
@@ -124,6 +141,10 @@ jobs:
           git checkout -b "$branch" upstream/main
 
           entry="plugins/$PUBLISHER.$NAME.toml"
+          if [ -f "$entry" ] && grep -qx "version = \"$VERSION\"" "$entry"; then
+            echo "The registry already lists $PUBLISHER.$NAME $VERSION; nothing to do."
+            exit 0
+          fi
           if [ ! -f "$entry" ]; then
             echo "repository = \"$repository\"" > "$entry"
           elif ! grep -qx "repository = \"$repository\"" "$entry"; then
@@ -139,7 +160,9 @@ jobs:
           git commit -m "$PUBLISHER.$NAME $VERSION"
           git push --force origin "$branch"
 
-          existing=$(gh pr list -R "$REGISTRY" --head "${fork%%/*}:$branch" --json url --jq '.[0].url')
+          # gh pr list --head takes a bare branch name; match the fork's owner separately.
+          existing=$(gh pr list -R "$REGISTRY" --head "$branch" --json url,headRepositoryOwner \
+            --jq "map(select(.headRepositoryOwner.login == \"${fork%%/*}\")) | .[0].url // empty")
           if [ -n "$existing" ]; then
             echo "Registry pull request already open, branch updated: $existing"
             exit 0

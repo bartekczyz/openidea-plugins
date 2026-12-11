@@ -192,7 +192,7 @@ Releases come from Conventional Commits; nobody edits a version by hand.
 
 ### Retry a failed release
 
-Run the release again for the same tag; it replaces the asset (`--clobber`) and force-pushes the registry branch, so a second run is safe.
+Run the release again for the same tag. A package already on the release is reused, never rebuilt (its checksum may already be in the registry); an open registry PR gets its branch updated; a version the registry already lists is skipped. So a second run is safe at any point.
 
 ```bash
 gh workflow run release.yml --ref <name>-v<version>
