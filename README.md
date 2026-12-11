@@ -18,6 +18,8 @@ plugins/<name>/        one plugin: Cargo.toml (own [workspace]), Cargo.lock, plu
 rustfmt.toml           shared by every plugin (rustfmt looks in parent dirs)
 scripts/               changed-plugins.sh, for-each-plugin.sh, check-commit-msg.sh; tests in scripts/tests/run.sh
 lefthook.yml           git hooks: rustfmt and script tests (pre-commit), commit format, per-plugin checks (pre-push)
+.github/workflows/     ci.yml (checks), release-please.yml (release PRs), release.yml (build, sign, publish)
+release-please-*.json  release-please config and the current version of each plugin
 ~~~
 
 There is no root Cargo workspace: build, test and run each plugin from its own folder. Plugin id is `bartek.<dir>`.
@@ -106,7 +108,15 @@ Scaffold a plugin that builds, tests and passes the gates.
    cargo test
    ```
 5. Add a row to the plugins table above.
-6. Commit with the message `feat(<name>): initial version`.
+6. Register it with release-please: in `release-please-config.json` add, under `packages`,
+   ```json
+   "plugins/<name>": {
+     "component": "<name>",
+     "extra-files": [{ "type": "toml", "path": "plugin.toml", "jsonpath": "$.version" }]
+   }
+   ```
+   and in `.release-please-manifest.json` add `"plugins/<name>": "0.1.0"` (the version in its `plugin.toml`).
+7. Commit with the message `feat(<name>): initial version`. The first release PR follows from the next change.
 
 ### Check before pushing
 
@@ -153,10 +163,75 @@ Move every plugin, the CLI and CI to a new `l0ng-ai/openidea` release `<tag>` to
    ```bash
    cargo update -p openidea-plugin
    ```
-2. Change `OPENIDEA_VERSION` in `.github/workflows/ci.yml`, and the `--tag` in this README's "Set up a fresh clone" and "Add a new plugin" recipes.
+2. Change `OPENIDEA_VERSION` in `.github/workflows/ci.yml` and `.github/workflows/release.yml`, and the `--tag` in this README's "Set up a fresh clone" and "Add a new plugin" recipes.
 3. If the plugin API version moved, update `engines.openidea` in each `plugin.toml` and the "Requirements" line of each plugin README.
 4. Reinstall the CLI with the new tag ("Set up a fresh clone", step 1), then check that no old tag is left:
    ```bash
    grep -rn 'v0.1.59' --exclude-dir=target --exclude-dir=.superpowers .
    ```
 5. Commit each plugin as `build(<name>): bump SDK to <tag>`.
+
+### Cut a release
+
+Releases come from Conventional Commits; nobody edits a version by hand.
+
+1. Merge commits to `main` with the plugin as scope. On 0.x: `fix` bumps the patch; `feat` and breaking changes (`!`) bump the minor. `docs`, `test`, `build`, `ci`, `chore`, `refactor` and `style` release nothing on their own.
+2. release-please opens (or updates) the PR `chore(main): release <name> <version>`. Review the version and `plugins/<name>/CHANGELOG.md` in it.
+3. Merge it. release-please tags `<name>-v<version>`, creates the GitHub release and starts `release.yml` on the tag.
+4. `release.yml` checks the tag against `plugin.toml`, tests, builds, signs with `OIPLUGIN_KEY`, runs `openidea-plugin check`, uploads `bartek.<name>-<version>.oiplugin` to the release and opens the registry PR on `l0ng-ai/openidea-plugins` from `bartekczyz/openidea-plugins-registry`. Watch it:
+   ```bash
+   gh run list --workflow release.yml --limit 3
+   ```
+5. Check the release asset and the registry PR, then answer review comments there:
+   ```bash
+   gh release view <name>-v<version>
+   ```
+   ```bash
+   gh pr list -R l0ng-ai/openidea-plugins --author @me
+   ```
+
+### Retry a failed release
+
+Run the release again for the same tag; it replaces the asset (`--clobber`) and force-pushes the registry branch, so a second run is safe.
+
+```bash
+gh workflow run release.yml --ref <name>-v<version>
+```
+
+### Ship a fix for a registry review
+
+A published version never changes; a fix is a new version.
+
+1. Fix it on `main` with `fix(<name>): ...`, then merge the release PR that follows ("Cut a release").
+2. The new version gets its own registry PR. Close the old registry PR with a link to the new one, or tell the reviewer there.
+
+### Release by hand (fallback)
+
+When CI can't release. Run from the repo root, with the publisher key outside the repo.
+
+1. Build, pack and check:
+   ```bash
+   (cd plugins/<name> && openidea-plugin build)
+   ```
+   ```bash
+   openidea-plugin pack plugins/<name> --key <path to key> --publisher bartek
+   ```
+   ```bash
+   openidea-plugin check bartek.<name>-<version>.oiplugin
+   ```
+2. Upload it to the release of tag `<name>-v<version>`:
+   ```bash
+   gh release upload <name>-v<version> bartek.<name>-<version>.oiplugin
+   ```
+3. Get its checksum:
+   ```bash
+   shasum -a 256 bartek.<name>-<version>.oiplugin
+   ```
+4. In a clone of `bartekczyz/openidea-plugins-registry`, branch from `l0ng-ai/openidea-plugins` `main`, add to `plugins/bartek.<name>.toml`:
+   ```toml
+   [[versions]]
+   version = "<version>"
+   package = "https://github.com/bartekczyz/openidea-plugins/releases/download/<name>-v<version>/bartek.<name>-<version>.oiplugin"
+   sha256 = "<checksum>"
+   ```
+   then push and open the PR to `l0ng-ai/openidea-plugins`.

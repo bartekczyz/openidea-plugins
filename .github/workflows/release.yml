@@ -1,0 +1,155 @@
+name: release
+
+# A <name>-v<version> tag builds, signs and publishes plugins/<name>, then opens the registry PR.
+# release-please dispatches this workflow on the tag it creates (tags pushed with GITHUB_TOKEN
+# start no workflow). Running it again for a tag is safe: the asset is replaced and the registry
+# branch force-pushed.
+on:
+  push:
+    tags: ["*-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  OPENIDEA_VERSION: v0.1.59
+  PUBLISHER: bartek
+  REGISTRY: l0ng-ai/openidea-plugins
+  REGISTRY_FORK: bartekczyz/openidea-plugins-registry
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Parse tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::run this workflow on a <name>-v<version> tag, not on $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "NAME=${GITHUB_REF_NAME%-v*}" >> "$GITHUB_ENV"
+          echo "VERSION=${GITHUB_REF_NAME##*-v}" >> "$GITHUB_ENV"
+
+      - name: Check tag matches plugin.toml
+        run: |
+          toml="plugins/$NAME/plugin.toml"
+          if ! grep -qx "id = \"$PUBLISHER.$NAME\"" "$toml"; then
+            echo "::error file=$toml::id is not $PUBLISHER.$NAME"
+            exit 1
+          fi
+          if ! grep -q "^version = \"$VERSION\"" "$toml"; then
+            echo "::error file=$toml::version is not $VERSION (tag $GITHUB_REF_NAME)"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: plugins/${{ env.NAME }}
+
+      - name: Install openidea-plugin ${{ env.OPENIDEA_VERSION }}
+        run: |
+          gh release download "$OPENIDEA_VERSION" -R l0ng-ai/openidea \
+            --pattern openidea-plugin-linux-x86_64.gz --dir "$RUNNER_TEMP"
+          gunzip "$RUNNER_TEMP/openidea-plugin-linux-x86_64.gz"
+          install -m 755 "$RUNNER_TEMP/openidea-plugin-linux-x86_64" /usr/local/bin/openidea-plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Fill change-notes from commits since the previous release
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match "$NAME-v*" "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          [ -n "$previous" ] || exit 0
+          subjects=$(git log --no-merges --format=%s "$previous..$GITHUB_REF_NAME" -- "plugins/$NAME" \
+            | sed -E 's/^[a-z]+(\([^)]*\))?!?: //' | paste -sd ';' - | sed 's/;/; /g; s/\\/\\\\/g; s/"/\\"/g')
+          [ -n "$subjects" ] || exit 0
+          LINE="change-notes = \"$VERSION: $subjects\"" awk '/^change-notes = /{print ENVIRON["LINE"]; skip = ($0 ~ /\"\"\"/ && $0 !~ /\"\"\".*\"\"\"/); next} skip{if ($0 ~ /\"\"\"/) skip = 0; next} {print}' \
+            "plugins/$NAME/plugin.toml" > "$RUNNER_TEMP/plugin.toml"
+          mv "$RUNNER_TEMP/plugin.toml" "plugins/$NAME/plugin.toml"
+
+      - name: Test and build
+        working-directory: plugins/${{ env.NAME }}
+        run: |
+          cargo test
+          openidea-plugin build
+
+      - name: Pack and check
+        run: |
+          if [ -z "$OIPLUGIN_KEY" ]; then
+            echo "::error::the OIPLUGIN_KEY secret is not set"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/publisher.key"
+          (umask 077; printf '%s\n' "$OIPLUGIN_KEY" > "$key")
+          status=0
+          openidea-plugin pack "plugins/$NAME" --key "$key" --publisher "$PUBLISHER" || status=$?
+          rm -f "$key"
+          [ "$status" = 0 ] || exit "$status"
+          openidea-plugin check "$PUBLISHER.$NAME-$VERSION.oiplugin"
+        env:
+          OIPLUGIN_KEY: ${{ secrets.OIPLUGIN_KEY }}
+
+      - name: Create GitHub release
+        run: |
+          package="$PUBLISHER.$NAME-$VERSION.oiplugin"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$package" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$package" --title "$NAME $VERSION" --generate-notes
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Open registry pull request
+        run: |
+          package="$PUBLISHER.$NAME-$VERSION.oiplugin"
+          sha=$(sha256sum "$package" | cut -d' ' -f1)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$package"
+          branch="$PUBLISHER.$NAME-$VERSION"
+          repository="https://github.com/$GITHUB_REPOSITORY"
+
+          fork="$REGISTRY_FORK"
+          git clone "https://x-access-token:$GH_TOKEN@github.com/$fork" registry
+          cd registry
+          git remote add upstream "https://github.com/$REGISTRY"
+          git fetch upstream main
+          git checkout -b "$branch" upstream/main
+
+          entry="plugins/$PUBLISHER.$NAME.toml"
+          if [ ! -f "$entry" ]; then
+            echo "repository = \"$repository\"" > "$entry"
+          elif ! grep -qx "repository = \"$repository\"" "$entry"; then
+            # The plugin moved here from another repository; earlier package URLs stay as they are.
+            sed "s|^repository = .*|repository = \"$repository\"|" "$entry" > "$RUNNER_TEMP/entry.toml"
+            mv "$RUNNER_TEMP/entry.toml" "$entry"
+          fi
+          printf '\n[[versions]]\nversion = "%s"\npackage = "%s"\nsha256 = "%s"\n' "$VERSION" "$url" "$sha" >> "$entry"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$entry"
+          git commit -m "$PUBLISHER.$NAME $VERSION"
+          git push --force origin "$branch"
+
+          existing=$(gh pr list -R "$REGISTRY" --head "${fork%%/*}:$branch" --json url --jq '.[0].url')
+          if [ -n "$existing" ]; then
+            echo "Registry pull request already open, branch updated: $existing"
+            exit 0
+          fi
+
+          gh pr create -R "$REGISTRY" --head "${fork%%/*}:$branch" --title "$PUBLISHER.$NAME $VERSION" --body "**Plugin:** $PUBLISHER.$NAME ($repository/tree/main/plugins/$NAME)
+
+          **What changed:** $repository/releases/tag/$GITHUB_REF_NAME
+
+          - [x] The package is built from the listed repository and signed with my publisher key.
+          - [x] \`openidea-plugin check\` passes (run in CI before release)."
+        env:
+          GH_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
