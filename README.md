@@ -160,3 +160,4 @@ Move every plugin, the CLI and CI to a new `l0ng-ai/openidea` release `<tag>` to
    grep -rn 'v0.1.59' --exclude-dir=target --exclude-dir=.superpowers .
    ```
 5. Commit each plugin as `build(<name>): bump SDK to <tag>`.
+
