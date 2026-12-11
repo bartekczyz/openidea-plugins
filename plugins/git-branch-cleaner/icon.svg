@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Branch Broom: the broom handle is a git branch (fork + commits), the head sweeps -->
+  <g transform="translate(12.4 11.6) rotate(40) scale(0.86) translate(-12 -12)">
+    <path d="M12 2.4 V11.5" stroke="#2F3237" stroke-width="2.8"/>
+    <path d="M12 10 C 12 7.2 6 8.2 6 5.4" stroke="#2F3237" stroke-width="2.8"/>
+    <circle cx="12" cy="1.8" r="2.5" fill="#2F3237"/>
+    <circle cx="6" cy="4.6" r="2.3" fill="#2F3237"/>
+    <rect x="7.2" y="11.2" width="9.6" height="3" rx="1.5" fill="#2F3237"/>
+    <path d="M8 14.6 H10.6 L9.4 23 C 9.3 23.6 8.8 24 8.2 24 H5.6 C 4.9 24 4.5 23.4 4.7 22.8 Z" fill="#E07A1F"/>
+    <path d="M10.9 14.6 H13.1 L13.7 23 C 13.7 23.6 13.3 24 12.7 24 H11.3 C 10.7 24 10.3 23.6 10.3 23 Z" fill="#E07A1F"/>
+    <path d="M13.4 14.6 H16 L19.3 22.8 C 19.5 23.4 19.1 24 18.4 24 H15.8 C 15.2 24 14.7 23.6 14.6 23 Z" fill="#E07A1F"/>
+  </g>
+</svg>

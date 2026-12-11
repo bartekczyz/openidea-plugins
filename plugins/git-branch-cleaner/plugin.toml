@@ -1,0 +1,51 @@
+id = "bartek.git-branch-cleaner"
+name = "Git Branch Cleaner"
+version = "0.1.4"
+description = "Deletes local Git branches that have no upstream or whose upstream is gone. Branches already merged into HEAD are pre-selected; unmerged ones are force-deleted only after confirmation."
+authors = ["Bartek Czyż"]
+license = "Apache-2.0"
+homepage = "https://github.com/bartekczyz/openidea-plugins/tree/main/plugins/git-branch-cleaner"
+categories = ["vcs"]
+icon = "icon.svg"
+icon-dark = "icon_dark.svg"
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:branches"]
+
+[capabilities]
+required = ["project.read", "vcs.read", "process:git", "storage"]
+
+[capabilities.reasons]
+"project.read" = "Finds the project's root folder to pick the repository."
+"vcs.read" = "Lists the project's Git repositories and the repository chosen in the Git menu."
+"process:git" = "Lists local branches and worktrees, checks which are merged into HEAD, prunes worktrees whose folder is gone, deletes the branches you select and restores them on request."
+"storage" = "Remembers the shown branch list and your selection while the plugin is idle."
+
+[[contributes.commands]]
+id = "delete-old-branches"
+title = "Delete Old Branches..."
+category = "Git"
+
+[[contributes.commands]]
+id = "restore-branches"
+title = "Restore Deleted Branches"
+category = "Git"
+hidden = true
+
+[[contributes.keymaps]]
+command = "delete-old-branches"
+key = "Ctrl+Meta+B"
+
+[[contributes.menus]]
+menu = "git.branches.popup"
+command = "delete-old-branches"
+
+[[contributes.menus]]
+menu = "tools"
+command = "delete-old-branches"
+
+[[contributes.views]]
+id = "branches"
+title = "Branch Cleaner"
+icon = "branch"
+location = "right"
