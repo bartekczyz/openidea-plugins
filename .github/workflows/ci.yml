@@ -1,0 +1,127 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  OPENIDEA_VERSION: v0.1.59
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/tests/run.sh
+
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      plugins: ${{ steps.list.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # A pull request checks the plugins it touches (every plugin when scripts/ or this file
+      # changes); a push to main checks every plugin.
+      - id: list
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            selected=$(bash scripts/changed-plugins.sh "origin/$BASE_REF")
+          else
+            selected=$(bash scripts/changed-plugins.sh --all)
+          fi
+          plugins=$(printf '%s\n' "$selected" | jq -R . | jq -sc 'map(select(length > 0))')
+          echo "Plugins to check: $plugins"
+          echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
+
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: plugin.toml versions match the release-please manifest
+        run: |
+          if [ ! -f .release-please-manifest.json ]; then
+            echo "No release-please manifest yet."
+            exit 0
+          fi
+          status=0
+          for dir in $(jq -r 'keys[]' .release-please-manifest.json); do
+            expected=$(jq -r --arg d "$dir" '.[$d]' .release-please-manifest.json)
+            actual=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$dir/plugin.toml" | head -1)
+            if [ "$actual" != "$expected" ]; then
+              echo "::error file=$dir/plugin.toml::version $actual differs from the release-please manifest ($expected); release-please bumps it, do not edit it by hand"
+              status=1
+            fi
+          done
+          exit $status
+
+  plugin:
+    needs: list
+    if: needs.list.outputs.plugins != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.list.outputs.plugins) }}
+    defaults:
+      run:
+        working-directory: plugins/${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: plugins/${{ matrix.name }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fallow@0.6
+
+      - run: cargo fmt --check
+
+      - run: cargo clippy --all-targets -- -D warnings
+
+      - run: cargo test
+
+      # Exit 1: a gate failed; exit 2: the run could not complete. Both fail the step.
+      - name: cargo fallow check
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed=()
+          if [ "$EVENT" = pull_request ]; then
+            changed=(--changed-since "origin/$BASE_REF")
+          fi
+          cargo fallow check "${changed[@]}" --fail-on-issues --format github-annotations
+
+      - name: Install openidea-plugin ${{ env.OPENIDEA_VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$OPENIDEA_VERSION" --repo l0ng-ai/openidea \
+            --pattern openidea-plugin-linux-x86_64.gz --dir "$RUNNER_TEMP"
+          gzip -dc "$RUNNER_TEMP/openidea-plugin-linux-x86_64.gz" > "$RUNNER_TEMP/openidea-plugin"
+          chmod +x "$RUNNER_TEMP/openidea-plugin"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - run: openidea-plugin build
+
+      - run: openidea-plugin check

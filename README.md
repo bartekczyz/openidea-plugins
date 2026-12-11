@@ -144,3 +144,19 @@ Fix it, or keep it on purpose. Run these in `plugins/<name>`.
 3. For an intentional finding, put a comment above the item: `// fallow-ignore-next-line <check> -- <reason>`.
 4. A finding cargo-fallow could not judge (exit 2: bad input, the run did not complete) is a failure, not "no findings": fix the cause.
 5. Refresh the baseline (`cargo fallow init --write`) only on purpose, never to make a check pass.
+
+### Bump the SDK version
+
+Move every plugin, the CLI and CI to a new `l0ng-ai/openidea` release `<tag>` together.
+
+1. In each `plugins/*/Cargo.toml`, change the `openidea-plugin` dependency's `tag` to `<tag>`, then in each plugin folder:
+   ```bash
+   cargo update -p openidea-plugin
+   ```
+2. Change `OPENIDEA_VERSION` in `.github/workflows/ci.yml`, and the `--tag` in this README's "Set up a fresh clone" and "Add a new plugin" recipes.
+3. If the plugin API version moved, update `engines.openidea` in each `plugin.toml` and the "Requirements" line of each plugin README.
+4. Reinstall the CLI with the new tag ("Set up a fresh clone", step 1), then check that no old tag is left:
+   ```bash
+   grep -rn 'v0.1.59' --exclude-dir=target --exclude-dir=.superpowers .
+   ```
+5. Commit each plugin as `build(<name>): bump SDK to <tag>`.
