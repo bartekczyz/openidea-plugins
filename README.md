@@ -16,6 +16,8 @@ Layout
 ~~~text
 plugins/<name>/        one plugin: Cargo.toml (own [workspace]), Cargo.lock, plugin.toml, src/, tests/
 rustfmt.toml           shared by every plugin (rustfmt looks in parent dirs)
+scripts/               changed-plugins.sh, for-each-plugin.sh, check-commit-msg.sh; tests in scripts/tests/run.sh
+lefthook.yml           git hooks: rustfmt and script tests (pre-commit), commit format, per-plugin checks (pre-push)
 ~~~
 
 There is no root Cargo workspace: build, test and run each plugin from its own folder. Plugin id is `bartek.<dir>`.
@@ -50,6 +52,10 @@ Install the tools a plugin needs.
    ```bash
    cargo install cargo-fallow --locked
    ```
+5. Turn on the git hooks (from the repo root):
+   ```bash
+   lefthook install
+   ```
 
 ### Run a plugin in the IDE
 
@@ -73,3 +79,68 @@ Load a plugin from its folder without installing it.
    ```bash
    openidea-plugin unlink
    ```
+
+### Add a new plugin
+
+Scaffold a plugin that builds, tests and passes the gates.
+
+1. Scaffold it:
+   ```bash
+   openidea-plugin new plugins/<name> --id bartek.<name>
+   ```
+2. In `plugins/<name>`:
+   - `Cargo.toml`: set `name = "<name>"`; keep the empty `[workspace]` and the SDK tag `v0.1.59`.
+   - Delete the generated `.gitignore` (the root one covers it).
+   - Add `LICENSE` and a `README.md`; in `plugin.toml` set `authors`, `license`, `engines.openidea` and `homepage = "https://github.com/bartekczyz/openidea-plugins/tree/main/plugins/<name>"`.
+3. Turn on cargo-fallow, ignoring duplication in tests. Add to `Cargo.toml`:
+   ```toml
+   [workspace.metadata.fallow.dupes]
+   production = true
+   ```
+   then:
+   ```bash
+   cargo fallow init --write
+   ```
+4. Check it:
+   ```bash
+   cargo test
+   ```
+5. Add a row to the plugins table above.
+6. Commit with the message `feat(<name>): initial version`.
+
+### Check before pushing
+
+The `pre-push` hook runs, in each plugin changed since `origin/main` (every plugin when the branch has no `origin/main` yet):
+clippy with `-D warnings`, `cargo test`, and `cargo fallow check --fail-on-issues` on the changed files.
+
+1. Run the hook by hand:
+   ```bash
+   lefthook run pre-push
+   ```
+2. Or the same for one plugin, in `plugins/<name>`:
+   ```bash
+   cargo clippy --all-targets -- -D warnings && cargo test && cargo fallow check --fail-on-issues
+   ```
+3. Script tests (also run by `pre-commit` when `scripts/` changes):
+   ```bash
+   bash scripts/tests/run.sh
+   ```
+
+### Handle a cargo-fallow finding
+
+Fix it, or keep it on purpose. Run these in `plugins/<name>`.
+
+1. Read what the rule means:
+   ```bash
+   cargo fallow explain <rule>
+   ```
+2. Apply the automatic fixes (dependencies, visibility); see them first:
+   ```bash
+   cargo fallow fix --dry-run
+   ```
+   ```bash
+   cargo fallow fix --yes
+   ```
+3. For an intentional finding, put a comment above the item: `// fallow-ignore-next-line <check> -- <reason>`.
+4. A finding cargo-fallow could not judge (exit 2: bad input, the run did not complete) is a failure, not "no findings": fix the cause.
+5. Refresh the baseline (`cargo fallow init --write`) only on purpose, never to make a check pass.

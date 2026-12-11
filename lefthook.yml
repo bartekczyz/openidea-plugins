@@ -1,0 +1,25 @@
+# Git hooks. Run `lefthook install` once per clone. Personal overrides: lefthook-local.yml (ignored).
+pre-commit:
+  parallel: true
+  jobs:
+    - name: rustfmt
+      glob: "plugins/**/*.rs"
+      run: rustfmt --edition 2024 {staged_files}
+      stage_fixed: true
+    - name: script tests
+      glob: "scripts/**"
+      run: bash scripts/tests/run.sh
+
+commit-msg:
+  jobs:
+    - name: conventional commit
+      run: bash scripts/check-commit-msg.sh {1}
+
+pre-push:
+  piped: true
+  jobs:
+    - name: clippy, tests and fallow for changed plugins
+      run: >-
+        bash scripts/for-each-plugin.sh origin/main --
+        sh -c 'cargo clippy --all-targets -- -D warnings && cargo test
+        && cargo fallow check ${PLUGIN_BASE:+--changed-since "$PLUGIN_BASE"} --fail-on-issues'
