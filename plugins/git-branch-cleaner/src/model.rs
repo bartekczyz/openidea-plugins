@@ -21,31 +21,31 @@ pub enum Merged {
 pub struct BranchRow {
     pub name: String,
     pub merged: Merged,
-    pub checked: bool,
+    pub(crate) checked: bool,
     /// Checked out in a worktree whose folder is gone; deleting needs `git worktree prune`.
     pub stale_worktree: bool,
 }
 
 /// A loaded branch list of one repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Session {
-    pub root: String,
-    pub rows: Vec<BranchRow>,
+pub(crate) struct Session {
+    pub(crate) root: String,
+    pub(crate) rows: Vec<BranchRow>,
 }
 
 /// The session as text for the plugin's storage.
-pub fn encode_session(session: &Session) -> String {
+pub(crate) fn encode_session(session: &Session) -> String {
     serde_json::to_string(session).expect("a session always serializes")
 }
 
 /// A session read back from [`encode_session`] text; `None` when it is unreadable.
-pub fn decode_session(text: &str) -> Option<Session> {
+pub(crate) fn decode_session(text: &str) -> Option<Session> {
     serde_json::from_str(text).ok()
 }
 
 /// Rows for `names`, sorted and de-duplicated; merged ones (by ancestry, or squashed
 /// among the `unmerged`) start checked.
-pub fn build_rows(
+pub(crate) fn build_rows(
     mut names: Vec<String>,
     unmerged: &BTreeSet<String>,
     squashed: &BTreeSet<String>,
@@ -68,27 +68,27 @@ pub fn build_rows(
 }
 
 /// A checked row needs `git worktree prune` before it can be deleted.
-pub fn any_checked_stale_worktree(rows: &[BranchRow]) -> bool {
+pub(crate) fn any_checked_stale_worktree(rows: &[BranchRow]) -> bool {
     rows.iter().any(|r| r.checked && r.stale_worktree)
 }
 
 /// Names of the rows merged by a squash merge.
-pub fn squashed_names(rows: &[BranchRow]) -> BTreeSet<String> {
+pub(crate) fn squashed_names(rows: &[BranchRow]) -> BTreeSet<String> {
     rows.iter().filter(|r| r.merged == Merged::Squashed).map(|r| r.name.clone()).collect()
 }
 
 /// Every row is checked (false for no rows).
-pub fn all_checked(rows: &[BranchRow]) -> bool {
+fn all_checked(rows: &[BranchRow]) -> bool {
     !rows.is_empty() && rows.iter().all(|r| r.checked)
 }
 
 /// Label of the select-all toggle.
-pub fn toggle_all_label(rows: &[BranchRow]) -> &'static str {
+pub(crate) fn toggle_all_label(rows: &[BranchRow]) -> &'static str {
     if all_checked(rows) { SELECT_NONE } else { SELECT_ALL }
 }
 
 /// Checks every row, or unchecks every row when all are checked.
-pub fn toggle_all(rows: &mut [BranchRow]) {
+pub(crate) fn toggle_all(rows: &mut [BranchRow]) {
     let target = !all_checked(rows);
     for row in rows {
         row.checked = target;
@@ -96,7 +96,7 @@ pub fn toggle_all(rows: &mut [BranchRow]) {
 }
 
 /// Sets one row; `false` when `index` is out of range.
-pub fn set_checked(rows: &mut [BranchRow], index: usize, checked: bool) -> bool {
+pub(crate) fn set_checked(rows: &mut [BranchRow], index: usize, checked: bool) -> bool {
     match rows.get_mut(index) {
         Some(row) => {
             row.checked = checked;
@@ -107,31 +107,31 @@ pub fn set_checked(rows: &mut [BranchRow], index: usize, checked: bool) -> bool 
 }
 
 /// Names of the checked rows, in row order.
-pub fn checked_names(rows: &[BranchRow]) -> Vec<String> {
+pub(crate) fn checked_names(rows: &[BranchRow]) -> Vec<String> {
     rows.iter().filter(|r| r.checked).map(|r| r.name.clone()).collect()
 }
 
-pub fn checked_count(rows: &[BranchRow]) -> usize {
+pub(crate) fn checked_count(rows: &[BranchRow]) -> usize {
     rows.iter().filter(|r| r.checked).count()
 }
 
 /// The view's status line.
-pub fn status_text(rows: &[BranchRow], root: &str) -> String {
+pub(crate) fn status_text(rows: &[BranchRow], root: &str) -> String {
     format!("{} of {} selected · {}", checked_count(rows), rows.len(), root)
 }
 
 /// Form field key of row `index`.
-pub fn row_key(index: usize) -> String {
+pub(crate) fn row_key(index: usize) -> String {
     format!("row:{index}")
 }
 
 /// Row index of a form field key made by [`row_key`].
-pub fn parse_row_key(key: &str) -> Option<usize> {
+pub(crate) fn parse_row_key(key: &str) -> Option<usize> {
     key.strip_prefix("row:")?.parse().ok()
 }
 
 /// The deepest root that is `path` or contains it (`/` or `\` separated).
-pub fn repo_containing<'a>(roots: &'a [String], path: &str) -> Option<&'a str> {
+fn repo_containing<'a>(roots: &'a [String], path: &str) -> Option<&'a str> {
     roots
         .iter()
         .map(String::as_str)
@@ -146,7 +146,7 @@ fn contains(root: &str, path: &str) -> bool {
 
 /// The repository to clean: the only one; else the one containing the file the
 /// command was run on; else the one containing the project root; else none.
-pub fn select_repository(roots: &[String], context_path: Option<&str>, project_root: &str) -> Option<String> {
+pub(crate) fn select_repository(roots: &[String], context_path: Option<&str>, project_root: &str) -> Option<String> {
     match roots {
         [] => None,
         [only] => Some(only.clone()),

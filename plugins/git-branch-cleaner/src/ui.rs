@@ -4,13 +4,13 @@ use crate::messages::{DELETE_SELECTED, EMPTY_HINT, HEADER, NO_BRANCHES, REFRESH}
 use crate::model::{Session, checked_count, row_key, status_text, toggle_all_label};
 use openidea_plugin::views::{Body, Button, Field, FieldValue, View};
 
-pub const BUTTON_REFRESH: &str = "refresh";
-pub const BUTTON_TOGGLE_ALL: &str = "toggle-all";
-pub const BUTTON_DELETE: &str = "delete";
-pub const HEADER_KEY: &str = "header";
+pub(crate) const BUTTON_REFRESH: &str = "refresh";
+pub(crate) const BUTTON_TOGGLE_ALL: &str = "toggle-all";
+pub(crate) const BUTTON_DELETE: &str = "delete";
+const HEADER_KEY: &str = "header";
 
 /// The view for the loaded list, or the hint when nothing is loaded.
-pub fn render(session: Option<&Session>) -> View {
+pub(crate) fn render(session: Option<&Session>) -> View {
     let refresh = Button::new(BUTTON_REFRESH, REFRESH).icon("refresh");
     let Some(session) = session else {
         return View::message(EMPTY_HINT).button(refresh);

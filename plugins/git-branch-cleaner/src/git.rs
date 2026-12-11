@@ -15,7 +15,7 @@ pub struct Git<'a> {
 }
 
 impl<'a> Git<'a> {
-    pub fn new(project: &'a Project, root: &'a str) -> Self {
+    pub(crate) fn new(project: &'a Project, root: &'a str) -> Self {
         Self { project, root }
     }
 
@@ -26,7 +26,7 @@ impl<'a> Git<'a> {
     }
 
     /// [`Self::run`] with `stdin` as the process's input.
-    pub fn run_with_input(&self, args: &[&str], stdin: Option<&str>) -> Result<ProcessOutput, Error> {
+    fn run_with_input(&self, args: &[&str], stdin: Option<&str>) -> Result<ProcessOutput, Error> {
         let cmd = Command::new("git").arg("-C").arg(self.root).args(args.iter().copied());
         host::run_command(&cmd, Some(self.project), stdin)
     }
@@ -64,7 +64,7 @@ const PATCH_ID: [&str; 2] = ["patch-id", "--verbatim"];
 
 /// Why the branch list could not be loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LoadError {
+pub(crate) enum LoadError {
     /// git did not run; what went wrong.
     GitMissing(String),
     GitUnsupported,
@@ -81,7 +81,7 @@ impl From<Error> for LoadError {
 }
 
 /// Checks git, lists the candidates and which of them are not merged into HEAD.
-pub fn load(git: &Git, task: &Task) -> Result<Vec<BranchRow>, LoadError> {
+pub(crate) fn load(git: &Git, task: &Task) -> Result<Vec<BranchRow>, LoadError> {
     let version = match git.run(&["version"]) {
         Ok(out) if succeeded(&out) => out.stdout,
         Ok(out) => return Err(LoadError::GitMissing(failure_message(&out))),
@@ -136,7 +136,7 @@ fn prunable_worktrees(git: &Git, branches: &[refs::LocalBranch]) -> Result<BTree
 
 /// `git worktree prune`: forgets worktrees whose folder is gone, so their branches can
 /// be deleted. `Ok(Some(_))` is a failure to tell the user; `Err` only a cancel.
-pub fn prune_worktrees(git: &Git) -> Result<Option<String>, Error> {
+pub(crate) fn prune_worktrees(git: &Git) -> Result<Option<String>, Error> {
     match git.run(&["worktree", "prune"]) {
         Ok(out) if succeeded(&out) => Ok(None),
         Ok(out) => Ok(Some(failure_message(&out))),
@@ -206,7 +206,7 @@ fn object_id(git: &Git, rev: &str) -> Result<Option<String>, Error> {
 /// force-deleted right away; any other one only when the user confirms. A branch git
 /// considers in use (checked out, rebased or bisected in any worktree) is never
 /// deleted, and a force delete removes the branch only while it is at that tip.
-pub fn delete_branch(git: &Git, name: &str, squashed: bool) -> Result<Outcome, Error> {
+pub(crate) fn delete_branch(git: &Git, name: &str, squashed: bool) -> Result<Outcome, Error> {
     let failed = |reason: String| Outcome::Failed { name: name.to_owned(), reason };
     let Some(sha) = object_id(git, &format!("refs/heads/{name}"))? else {
         return Ok(failed("branch not found".to_owned()));

@@ -2,11 +2,11 @@
 //! Host glue lives here and in `git`; `refs`, `model`, `report` and `ui` are pure.
 
 pub mod git;
-pub mod messages;
+mod messages;
 pub mod model;
 pub mod refs;
 pub mod report;
-pub mod ui;
+mod ui;
 
 use crate::git::{Git, LoadError};
 use crate::messages::*;
@@ -25,7 +25,7 @@ pub const COMMAND_DELETE_OLD_BRANCHES: &str = "delete-old-branches";
 pub const COMMAND_RESTORE_BRANCHES: &str = "restore-branches";
 /// Storage key prefix of a project's list (followed by the project root): the list
 /// outlives an idle instance.
-pub const SESSION_KEY_PREFIX: &str = "session:";
+const SESSION_KEY_PREFIX: &str = "session:";
 
 #[derive(Default)]
 pub struct BranchCleaner {

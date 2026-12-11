@@ -6,9 +6,9 @@ use openidea_plugin::Error;
 use serde::{Deserialize, Serialize};
 
 /// Names listed in a notification before "and N more".
-pub const MAX_LISTED: usize = 10;
+const MAX_LISTED: usize = 10;
 /// The host's limit on a notification action argument.
-pub const MAX_ARGUMENT: usize = 64 << 10;
+const MAX_ARGUMENT: usize = 64 << 10;
 
 /// What happened to one selected branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,18 +31,18 @@ pub enum Outcome {
 
 /// Notification texts for a finished batch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Summary {
+pub(crate) struct Summary {
     /// Body of the Info notification; `None`: nothing to report.
-    pub info: Option<String>,
+    pub(crate) info: Option<String>,
     /// Body of the Error notification: one `name: reason` line per failure.
-    pub error: Option<String>,
+    pub(crate) error: Option<String>,
     /// `(name, sha)` of every deleted branch, for Restore.
-    pub restore: Vec<(String, String)>,
+    pub(crate) restore: Vec<(String, String)>,
 }
 
 impl Summary {
     /// Puts `line` first in the Error notification.
-    pub fn prepend_error(&mut self, line: String) {
+    pub(crate) fn prepend_error(&mut self, line: String) {
         self.error = Some(match self.error.take() {
             Some(rest) => format!("{line}\n{rest}"),
             None => line,
@@ -53,14 +53,14 @@ impl Summary {
 /// What the Restore action carries: the repository and the deleted tips.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestorePlan {
-    pub root: String,
+    pub(crate) root: String,
     pub branches: Vec<(String, String)>,
 }
 
 /// Runs `delete` for each name in order. Stops when `cancelled()` is true before a
 /// branch or `delete` returns [`Error::Cancelled`]; another error fails that branch
 /// only. Returns the outcomes and how many names were not processed.
-pub fn run_batch(
+pub(crate) fn run_batch(
     names: &[String],
     mut cancelled: impl FnMut() -> bool,
     mut progress: impl FnMut(usize, &str),
@@ -87,7 +87,7 @@ pub fn count(n: usize) -> String {
 }
 
 /// `a, b, c`, cut after [`MAX_LISTED`] names: `…, and 3 more`.
-pub fn name_list(names: &[String]) -> String {
+fn name_list(names: &[String]) -> String {
     if names.len() <= MAX_LISTED {
         names.join(", ")
     } else {
@@ -105,7 +105,7 @@ fn line_list(lines: &[String]) -> String {
 }
 
 /// The notifications for a finished delete batch.
-pub fn summarize(outcomes: &[Outcome], not_processed: usize) -> Summary {
+pub(crate) fn summarize(outcomes: &[Outcome], not_processed: usize) -> Summary {
     let (mut deleted, mut kept, mut failed, mut restore) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for outcome in outcomes {
         match outcome {
@@ -135,7 +135,7 @@ pub fn summarize(outcomes: &[Outcome], not_processed: usize) -> Summary {
 }
 
 /// The notifications for a finished restore.
-pub fn summarize_restore(restored: &[String], failed: &[(String, String)]) -> Summary {
+pub(crate) fn summarize_restore(restored: &[String], failed: &[(String, String)]) -> Summary {
     let failed: Vec<String> = failed.iter().map(|(name, reason)| format!("{name}: {reason}")).collect();
     Summary {
         info: (!restored.is_empty()).then(|| format!("Restored {}: {}", count(restored.len()), name_list(restored))),
@@ -145,13 +145,13 @@ pub fn summarize_restore(restored: &[String], failed: &[(String, String)]) -> Su
 }
 
 /// The Restore action argument; `None` when it would exceed [`MAX_ARGUMENT`].
-pub fn encode_restore(plan: &RestorePlan) -> Option<String> {
+pub(crate) fn encode_restore(plan: &RestorePlan) -> Option<String> {
     let json = serde_json::to_string(plan).ok()?;
     (json.len() <= MAX_ARGUMENT).then_some(json)
 }
 
 /// Reads and validates a Restore action argument.
-pub fn decode_restore(arg: &str) -> Result<RestorePlan, String> {
+pub(crate) fn decode_restore(arg: &str) -> Result<RestorePlan, String> {
     let plan: RestorePlan = serde_json::from_str(arg).map_err(|e| format!("invalid restore data: {e}"))?;
     if plan.root.is_empty() {
         return Err("invalid restore data: no repository".into());

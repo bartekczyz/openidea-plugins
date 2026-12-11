@@ -5,7 +5,7 @@ use openidea_plugin::ProcessOutput;
 use std::collections::BTreeSet;
 
 /// Oldest git with every command and format atom used here (`%(worktreepath)`).
-pub const MIN_GIT: (u32, u32) = (2, 23);
+const MIN_GIT: (u32, u32) = (2, 23);
 
 /// `git for-each-ref` format of the branch listing: full refname, HEAD marker (`*` or
 /// space), upstream refname, upstream track (`[gone]`, `[ahead 1]`, …) and the path of
@@ -20,7 +20,7 @@ const HEADS: &str = "refs/heads/";
 
 /// `(major, minor)` from `git version` output such as
 /// `git version 2.39.3 (Apple Git-145)` or `git version 2.45.1.windows.1`.
-pub fn parse_git_version(stdout: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_git_version(stdout: &str) -> Option<(u32, u32)> {
     let rest = stdout.trim().strip_prefix("git version ")?;
     let mut numbers = rest.split(|c: char| !c.is_ascii_digit());
     let major = numbers.next()?.parse().ok()?;
@@ -29,7 +29,7 @@ pub fn parse_git_version(stdout: &str) -> Option<(u32, u32)> {
 }
 
 /// Whether this plugin can work with that git version.
-pub fn is_supported(version: (u32, u32)) -> bool {
+pub(crate) fn is_supported(version: (u32, u32)) -> bool {
     version >= MIN_GIT
 }
 
@@ -51,7 +51,7 @@ pub struct LocalBranch {
 impl LocalBranch {
     /// Offered for deletion: no upstream or a gone one, and not checked out anywhere
     /// but in a worktree whose folder is gone (one of the `prunable` worktree paths).
-    pub fn is_candidate(&self, prunable: &BTreeSet<String>) -> bool {
+    fn is_candidate(&self, prunable: &BTreeSet<String>) -> bool {
         !self.is_head
             && (self.worktree.is_empty() || prunable.contains(&self.worktree))
             && (self.upstream.is_empty() || self.track == "[gone]")
@@ -152,7 +152,7 @@ pub fn parse_patch_ids(stdout: &str) -> BTreeSet<String> {
 }
 
 /// Longest argument the host passes to a process (`MAX_ARG_BYTES`).
-pub const MAX_ARG_BYTES: usize = 4096;
+const MAX_ARG_BYTES: usize = 4096;
 
 /// A literal pathspec (`:(literal)<path>`, no glob magic) for the first of the
 /// NUL-separated paths of `git diff --name-only -z` that fits in one argument.
@@ -165,12 +165,12 @@ pub fn first_literal_pathspec(stdout: &str) -> Option<String> {
 }
 
 /// The process exited with status 0.
-pub fn succeeded(out: &ProcessOutput) -> bool {
+pub(crate) fn succeeded(out: &ProcessOutput) -> bool {
     out.status == Some(0)
 }
 
 /// What to tell the user about a failed git run: its stderr, else its stdout, else the status.
-pub fn failure_message(out: &ProcessOutput) -> String {
+pub(crate) fn failure_message(out: &ProcessOutput) -> String {
     let text = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
     match (text.is_empty(), out.status) {
         (false, _) => text.to_owned(),
@@ -182,7 +182,7 @@ pub fn failure_message(out: &ProcessOutput) -> String {
 /// A branch name that is safe to pass to git as an argument. Like git's own refname
 /// rule, only ASCII whitespace and control characters are refused, so any branch git
 /// could create (e.g. with a no-break space) can be restored.
-pub fn is_safe_branch_name(name: &str) -> bool {
+pub(crate) fn is_safe_branch_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('-') && !name.chars().any(|c| c.is_ascii_whitespace() || c.is_ascii_control())
 }
 
@@ -195,7 +195,7 @@ pub fn parse_deleted_tip(stdout: &str) -> Option<String> {
 }
 
 /// A full SHA-1 (40) or SHA-256 (64) object id in hex.
-pub fn is_object_id(id: &str) -> bool {
+pub(crate) fn is_object_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
