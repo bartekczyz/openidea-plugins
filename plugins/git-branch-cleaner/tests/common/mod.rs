@@ -190,24 +190,27 @@ impl FakeGit {
     fn answer(&mut self, args: &[String], stdin: Option<&str>) -> Result<ProcessOutput, Error> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let ["-C", ROOT, rest @ ..] = args.as_slice() else { panic!("git without -C {ROOT}: {args:?}") };
-        // `diff` / `log -p` of patches always carry PLAIN_DIFF right after the command;
-        // match without it.
-        let plain: Vec<&str>;
-        let rest: &[&str] = match rest {
-            ["diff", "--name-only", ..] => rest,
-            ["diff", tail @ ..] | ["log", "-p", tail @ ..] => {
-                let command = &rest[..rest.len() - tail.len()];
-                let Some(tail) = tail.strip_prefix(&PLAIN_DIFF[..]) else {
-                    panic!("diff without PLAIN_DIFF: {rest:?}")
-                };
-                plain = [command, tail].concat();
-                &plain
-            }
-            _ => rest,
-        };
-        match rest {
+        let rest = without_plain_diff(rest);
+        match rest.as_slice() {
             ["version"] => ok(self.version.clone()),
-            ["for-each-ref", format, "refs/heads"] if format.starts_with("--format=%(refname)%09") => {
+            ["for-each-ref", rest @ ..] => self.for_each_ref(rest),
+            ["rev-parse", "--verify", "--quiet", rev] => self.rev_parse(rev),
+            ["merge-base", rest @ ..] => self.merge_base(rest),
+            ["-c", "core.abbrev=40", "branch", "-d", name] => self.delete(name),
+            ["worktree", rest @ ..] => self.worktree(rest),
+            ["update-ref", "--no-deref", "-d", full, expected] => self.update_ref(full, expected),
+            ["config", "--remove-section", section] => exit(128, &format!("fatal: no such section: {section}")),
+            ["diff", rest @ ..] => self.diff(rest),
+            ["log", "-p", rest @ ..] => self.log_patches(rest),
+            ["patch-id", "--verbatim"] => patch_ids(stdin.expect("patch-id reads stdin")),
+            ["branch", name, sha] => self.restore(name, sha),
+            other => unexpected(other),
+        }
+    }
+
+    fn for_each_ref(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        match args {
+            [format, "refs/heads"] if format.starts_with("--format=%(refname)%09") => {
                 let mut sorted = self.branches.clone();
                 sorted.sort_by(|a, b| a.name.cmp(&b.name));
                 ok(sorted
@@ -218,103 +221,126 @@ impl FakeGit {
                     })
                     .collect())
             }
-            ["for-each-ref", "--no-merged=HEAD", "--format=%(refname)", "refs/heads"] => match &self.unmerged_error {
+            ["--no-merged=HEAD", "--format=%(refname)", "refs/heads"] => match &self.unmerged_error {
                 Some(stderr) => exit(128, stderr),
                 None => {
                     ok(self.branches.iter().filter(|b| !b.merged).map(|b| format!("refs/heads/{}\n", b.name)).collect())
                 }
             },
-            ["rev-parse", "--verify", "--quiet", "HEAD"] => ok(format!("{HEAD_SHA}\n")),
-            ["rev-parse", "--verify", "--quiet", full] => {
-                match full.strip_prefix("refs/heads/").and_then(|n| self.find(n)) {
-                    Some(b) => ok(format!("{}\n", b.sha)),
-                    None => exit(1, ""),
-                }
-            }
-            ["merge-base", "--is-ancestor", tip, "HEAD"] => match self.resolve(tip) {
+            other => unexpected(other),
+        }
+    }
+
+    fn rev_parse(&self, rev: &str) -> Result<ProcessOutput, Error> {
+        if rev == "HEAD" {
+            return ok(format!("{HEAD_SHA}\n"));
+        }
+        match rev.strip_prefix("refs/heads/").and_then(|n| self.find(n)) {
+            Some(b) => ok(format!("{}\n", b.sha)),
+            None => exit(1, ""),
+        }
+    }
+
+    fn merge_base(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        match args {
+            ["--is-ancestor", tip, "HEAD"] => match self.resolve(tip) {
                 Some(b) if b.merged => exit(0, ""),
                 Some(_) => exit(1, ""),
                 None => exit(128, "fatal: Not a valid object name"),
             },
-            ["-c", "core.abbrev=40", "branch", "-d", name] => {
-                if let Some((failing, stderr)) = &self.delete_error
-                    && failing == name
-                {
-                    return exit(1, stderr);
-                }
-                match self.find(name) {
-                    Some(b) if !b.worktree.is_empty() => {
-                        exit(1, &format!("error: cannot delete branch '{name}' used by worktree at '{}'", b.worktree))
-                    }
-                    Some(b) if b.merged => {
-                        let sha = b.sha.clone();
-                        self.branches.retain(|b| b.name != *name);
-                        ok(format!("Deleted branch {name} (was {sha}).\n"))
-                    }
-                    Some(_) => exit(1, &format!("error: the branch '{name}' is not fully merged")),
-                    None => exit(1, &format!("error: branch '{name}' not found")),
-                }
-            }
-            ["worktree", "list", "--porcelain"] => {
-                if self.worktree_list_fails {
-                    return exit(129, "error: unknown option `porcelain'");
-                }
-                let mut sorted: Vec<&FakeBranch> = self.branches.iter().filter(|b| !b.worktree.is_empty()).collect();
-                sorted.sort_by_key(|b| !b.head);
-                ok(sorted
-                    .iter()
-                    .map(|b| {
-                        let prunable = if b.stale_worktree {
-                            "prunable gitdir file points to non-existent location\n"
-                        } else {
-                            ""
-                        };
-                        format!("worktree {}\nHEAD {}\nbranch refs/heads/{}\n{prunable}\n", b.worktree, b.sha, b.name)
-                    })
-                    .collect())
-            }
-            ["worktree", "list", "--porcelain", "-z"] => {
-                if self.worktree_list_fails {
-                    return exit(129, "error: unknown switch `z'");
-                }
-                let worktrees = self.branches.iter().filter(|b| !b.worktree.is_empty());
-                ok(worktrees
-                    .map(|b| format!("worktree {}\0HEAD {}\0branch refs/heads/{}\0\0", b.worktree, b.sha, b.name))
-                    .collect())
-            }
-            ["update-ref", "--no-deref", "-d", full, expected] => {
-                let Some(b) = self.resolve(full) else {
-                    return exit(1, &format!("error: cannot lock ref '{full}': unable to resolve reference '{full}'"));
-                };
-                if b.sha != *expected {
-                    return exit(
-                        1,
-                        &format!("error: cannot lock ref '{full}': is at {} but expected {expected}", b.sha),
-                    );
-                }
-                let name = b.name.clone();
-                self.branches.retain(|b| b.name != name);
-                ok(String::new())
-            }
-            ["config", "--remove-section", section] => exit(128, &format!("fatal: no such section: {section}")),
-            ["worktree", "prune"] => {
-                if self.prune_cancelled {
-                    return Err(Error::Cancelled);
-                }
-                if let Some(stderr) = &self.prune_error {
-                    return exit(128, stderr);
-                }
-                for b in self.branches.iter_mut().filter(|b| b.stale_worktree) {
-                    b.worktree.clear();
-                    b.stale_worktree = false;
-                }
-                ok(String::new())
-            }
-            ["merge-base", "HEAD" | HEAD_SHA, tip] => match self.resolve(tip) {
+            ["HEAD" | HEAD_SHA, tip] => match self.resolve(tip) {
                 Some(_) => ok(format!("{MERGE_BASE}\n")),
                 None => exit(128, "fatal: Not a valid object name"),
             },
-            ["diff", MERGE_BASE, tip] => {
+            other => unexpected(other),
+        }
+    }
+
+    /// `git branch -d <name>`.
+    fn delete(&mut self, name: &str) -> Result<ProcessOutput, Error> {
+        if let Some((failing, stderr)) = &self.delete_error
+            && failing == name
+        {
+            return exit(1, stderr);
+        }
+        match self.find(name) {
+            Some(b) if !b.worktree.is_empty() => {
+                exit(1, &format!("error: cannot delete branch '{name}' used by worktree at '{}'", b.worktree))
+            }
+            Some(b) if b.merged => {
+                let sha = b.sha.clone();
+                self.branches.retain(|b| b.name != name);
+                ok(format!("Deleted branch {name} (was {sha}).\n"))
+            }
+            Some(_) => exit(1, &format!("error: the branch '{name}' is not fully merged")),
+            None => exit(1, &format!("error: branch '{name}' not found")),
+        }
+    }
+
+    fn worktree(&mut self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        match args {
+            ["list", "--porcelain"] => self.worktree_list(),
+            ["list", "--porcelain", "-z"] => self.worktree_list_z(),
+            ["prune"] => self.worktree_prune(),
+            other => unexpected(other),
+        }
+    }
+
+    fn worktree_list(&self) -> Result<ProcessOutput, Error> {
+        if self.worktree_list_fails {
+            return exit(129, "error: unknown option `porcelain'");
+        }
+        let mut sorted: Vec<&FakeBranch> = self.branches.iter().filter(|b| !b.worktree.is_empty()).collect();
+        sorted.sort_by_key(|b| !b.head);
+        ok(sorted
+            .iter()
+            .map(|b| {
+                let prunable =
+                    if b.stale_worktree { "prunable gitdir file points to non-existent location\n" } else { "" };
+                format!("worktree {}\nHEAD {}\nbranch refs/heads/{}\n{prunable}\n", b.worktree, b.sha, b.name)
+            })
+            .collect())
+    }
+
+    fn worktree_list_z(&self) -> Result<ProcessOutput, Error> {
+        if self.worktree_list_fails {
+            return exit(129, "error: unknown switch `z'");
+        }
+        let worktrees = self.branches.iter().filter(|b| !b.worktree.is_empty());
+        ok(worktrees
+            .map(|b| format!("worktree {}\0HEAD {}\0branch refs/heads/{}\0\0", b.worktree, b.sha, b.name))
+            .collect())
+    }
+
+    fn worktree_prune(&mut self) -> Result<ProcessOutput, Error> {
+        if self.prune_cancelled {
+            return Err(Error::Cancelled);
+        }
+        if let Some(stderr) = &self.prune_error {
+            return exit(128, stderr);
+        }
+        for b in self.branches.iter_mut().filter(|b| b.stale_worktree) {
+            b.worktree.clear();
+            b.stale_worktree = false;
+        }
+        ok(String::new())
+    }
+
+    fn update_ref(&mut self, full: &str, expected: &str) -> Result<ProcessOutput, Error> {
+        let Some(b) = self.resolve(full) else {
+            return exit(1, &format!("error: cannot lock ref '{full}': unable to resolve reference '{full}'"));
+        };
+        if b.sha != expected {
+            return exit(1, &format!("error: cannot lock ref '{full}': is at {} but expected {expected}", b.sha));
+        }
+        let name = b.name.clone();
+        self.branches.retain(|b| b.name != name);
+        ok(String::new())
+    }
+
+    fn diff(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        match args {
+            [MERGE_BASE, tip] => {
                 let Some(b) = self.resolve(tip) else { return exit(128, "fatal: bad revision") };
                 let name = &b.name;
                 if self.diff_error.as_ref() == Some(name) {
@@ -322,62 +348,77 @@ impl FakeGit {
                 }
                 if b.empty_diff { ok(String::new()) } else { ok(format!("diff --git a/{name} b/{name}\n+change\n")) }
             }
-            ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", MERGE_BASE, tip] => {
+            ["--name-only", "-z", "--no-renames", "--ignore-submodules=none", MERGE_BASE, tip] => {
                 let b = self.resolve(tip).expect("a branch");
                 ok((0..b.more_files).fold(format!("{}\0", b.name), |names, i| format!("{names}other-{i}\0")))
             }
-            [
-                "log",
-                "-p",
-                "--no-follow",
-                "--full-history",
-                "--full-diff",
-                "--format=commit%x20%H",
-                range,
-                "--",
-                paths @ ..,
-            ] if [format!("{MERGE_BASE}..HEAD"), format!("{MERGE_BASE}..{HEAD_SHA}")].contains(&range.to_string()) => {
-                // Path-limited: the commits touching those paths (a branch changes the file
-                // named like it), whole.
-                let touches = |b: &FakeBranch| paths.contains(&format!(":(literal){}", b.name).as_str());
-                let mut text = String::new();
-                for b in self.branches.iter().filter(|b| b.squashed && touches(b)) {
-                    text.push_str(&format!(
-                        "commit {}\n\ndiff --git a/{} b/{}\n+change\n",
-                        fake_sha("squash"),
-                        b.name,
-                        b.name
-                    ));
-                }
-                ok(text)
-            }
-            ["patch-id", "--verbatim"] => {
-                // One id per diff; the commit is the preceding `commit` line, zeros without one.
-                let mut commit = "0".repeat(40);
-                let mut out = String::new();
-                for line in stdin.expect("patch-id reads stdin").lines() {
-                    if let Some(sha) = line.strip_prefix("commit ") {
-                        commit = sha.to_owned();
-                    } else if let Some(rest) = line.strip_prefix("diff --git a/") {
-                        let name = rest.split(' ').next().unwrap();
-                        out.push_str(&format!("{} {commit}\n", patch_id(name)));
-                    }
-                }
-                ok(out)
-            }
-            ["branch", name, sha] => {
-                if self.restore_cancelled.as_deref() == Some(*name) {
-                    return Err(Error::Cancelled);
-                }
-                if self.find(name).is_some() {
-                    return exit(128, &format!("fatal: a branch named '{name}' already exists"));
-                }
-                self.branches.push(FakeBranch { sha: (*sha).to_owned(), ..branch(name) });
-                ok(String::new())
-            }
-            other => panic!("unexpected git call: {other:?}"),
+            other => unexpected(other),
         }
     }
+
+    /// `git log -p` of HEAD's commits since the merge base, path-limited: the commits
+    /// touching those paths (a branch changes the file named like it), whole.
+    fn log_patches(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        let ["--no-follow", "--full-history", "--full-diff", "--format=commit%x20%H", range, "--", paths @ ..] = args
+        else {
+            return unexpected(args);
+        };
+        if ![format!("{MERGE_BASE}..HEAD"), format!("{MERGE_BASE}..{HEAD_SHA}")].contains(&range.to_string()) {
+            return unexpected(args);
+        }
+        let touches = |b: &FakeBranch| paths.contains(&format!(":(literal){}", b.name).as_str());
+        let mut text = String::new();
+        for b in self.branches.iter().filter(|b| b.squashed && touches(b)) {
+            text.push_str(&format!("commit {}\n\ndiff --git a/{} b/{}\n+change\n", fake_sha("squash"), b.name, b.name));
+        }
+        ok(text)
+    }
+
+    /// `git branch <name> <sha>`.
+    fn restore(&mut self, name: &str, sha: &str) -> Result<ProcessOutput, Error> {
+        if self.restore_cancelled.as_deref() == Some(name) {
+            return Err(Error::Cancelled);
+        }
+        if self.find(name).is_some() {
+            return exit(128, &format!("fatal: a branch named '{name}' already exists"));
+        }
+        self.branches.push(FakeBranch { sha: sha.to_owned(), ..branch(name) });
+        ok(String::new())
+    }
+}
+
+/// `diff` / `log -p` of patches always carry PLAIN_DIFF right after the command;
+/// returns the arguments without it.
+fn without_plain_diff<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+    let command_len = match rest {
+        ["diff", "--name-only", ..] => return rest.to_vec(),
+        ["diff", ..] => 1,
+        ["log", "-p", ..] => 2,
+        _ => return rest.to_vec(),
+    };
+    let (command, tail) = rest.split_at(command_len);
+    let Some(tail) = tail.strip_prefix(&PLAIN_DIFF[..]) else { panic!("diff without PLAIN_DIFF: {rest:?}") };
+    [command, tail].concat()
+}
+
+/// `git patch-id --verbatim`: one id per diff; the commit is the preceding `commit`
+/// line, zeros without one.
+fn patch_ids(stdin: &str) -> Result<ProcessOutput, Error> {
+    let mut commit = "0".repeat(40);
+    let mut out = String::new();
+    for line in stdin.lines() {
+        if let Some(sha) = line.strip_prefix("commit ") {
+            commit = sha.to_owned();
+        } else if let Some(rest) = line.strip_prefix("diff --git a/") {
+            let name = rest.split(' ').next().unwrap();
+            out.push_str(&format!("{} {commit}\n", patch_id(name)));
+        }
+    }
+    ok(out)
+}
+
+fn unexpected(args: &[&str]) -> Result<ProcessOutput, Error> {
+    panic!("unexpected git call: {args:?}")
 }
 
 /// A mock IDE whose project `/repo` is one git repository answered by `git`.
