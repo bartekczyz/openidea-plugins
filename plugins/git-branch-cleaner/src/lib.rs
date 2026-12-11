@@ -20,6 +20,8 @@ use openidea_plugin::{
     Error, Invocation, NotificationAction, NotificationLevel, Plugin, Project, host, register_plugin,
 };
 
+pub fn unused_probe() {}
+
 pub const VIEW: &str = "branches";
 pub const COMMAND_DELETE_OLD_BRANCHES: &str = "delete-old-branches";
 pub const COMMAND_RESTORE_BRANCHES: &str = "restore-branches";
