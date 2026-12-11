@@ -7,6 +7,18 @@ publish = false
 # A plugin builds on its own (target wasm32-wasip2), outside any IDE workspace.
 [workspace]
 
+[workspace.metadata.fallow]
+baseline = "fallow-baseline.json"
+
+[workspace.metadata.fallow.dupes]
+# Duplication in tests is accepted; check only production code.
+production = true
+threshold = 0.0
+
+[workspace.metadata.fallow.complexity]
+max-cyclomatic = 20
+max-cognitive = 15
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
