@@ -108,9 +108,11 @@ pub(crate) fn load(root: &str) -> Vec<Restored> {
     value.map(|v| decode(&v)).unwrap_or_default().iter().filter_map(Saved::restore).collect()
 }
 
-/// Saves the tunnels of `root`; no tunnels delete the key.
-pub(crate) fn save(root: &str, tunnels: &[Saved]) {
-    let _ = if tunnels.is_empty() { storage::delete(&key(root)) } else { storage::set(&key(root), &encode(tunnels)) };
+/// Saves the tunnels of `root`; no tunnels delete the key. Whether storage took it.
+pub(crate) fn save(root: &str, tunnels: &[Saved]) -> bool {
+    let saved =
+        if tunnels.is_empty() { storage::delete(&key(root)) } else { storage::set(&key(root), &encode(tunnels)) };
+    saved.is_ok()
 }
 
 #[cfg(test)]
@@ -289,5 +291,13 @@ mod tests {
         save("/p", &[]);
         assert!(storage::keys(PREFIX).unwrap().is_empty());
         assert!(load("/p").is_empty());
+    }
+
+    #[test]
+    fn save_says_whether_storage_took_it() {
+        let host = MockHost::install().with_capabilities(&["storage"]);
+        assert!(save("/p", &[saved("cloudflare", "public")]));
+        let _host = host.with_capabilities(&[]);
+        assert!(!save("/p", &[]));
     }
 }

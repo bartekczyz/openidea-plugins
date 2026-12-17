@@ -507,7 +507,11 @@ impl TunnelPlugin {
     fn on_poll(&mut self, timer: &str, ctx: &Invocation) {
         let Some(id) = timer_tunnel(timer).map(String::from) else { return };
         let unshown = self.unshown.remove(&id);
-        let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { return };
+        // Gone (its project was loaded again): the window shows what replaced it.
+        let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else {
+            self.refresh(ctx);
+            return;
+        };
         let output_seq = self.supervisor.tunnel(&id).map(|t| t.output_seq);
         let changed = self.poll_changed(&id);
         let new_output = self.supervisor.tunnel(&id).map(|t| t.output_seq) != output_seq;
@@ -574,12 +578,7 @@ impl TunnelPlugin {
     /// Saves the tunnels of each loaded project that changed since they were last saved.
     fn persist(&mut self) {
         for (root, last) in &mut self.loaded {
-            let tunnels = saved_of(&self.supervisor, root);
-            let value = saved::encode(&tunnels);
-            if *last != value {
-                saved::save(root, &tunnels);
-                *last = value;
-            }
+            persist_root(&self.supervisor, root, last);
         }
     }
 
@@ -593,7 +592,10 @@ impl TunnelPlugin {
             self.tunnel_ended(&id, None);
         }
         self.detected.remove(root);
-        self.loaded.remove(root);
+        // Earlier events of the same call may have changed them.
+        if let Some(mut last) = self.loaded.remove(root) {
+            persist_root(&self.supervisor, root, &mut last);
+        }
         self.post_state(root, false);
     }
 
@@ -642,7 +644,8 @@ impl TunnelPlugin {
 
 impl Plugin for TunnelPlugin {
     /// Also runs on startup: loads every open project's saved tunnels and starts the ones
-    /// that start when the project opens, without a window.
+    /// that start when the project opens, without a window. An activation from
+    /// `on-view:tunnels` (as after an idle reclaim) starts them without a window too.
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
         // `events` is a required capability, so this cannot be refused.
         let _ = host::subscribe(EventKind::ProjectClosed);
@@ -693,6 +696,16 @@ impl Plugin for TunnelPlugin {
             }
         }
         self.persist();
+    }
+}
+
+/// Saves the tunnels of `root` when they differ from `last`, the value last saved; a failed
+/// write is tried again next time.
+fn persist_root(supervisor: &Supervisor, root: &str, last: &mut String) {
+    let tunnels = saved_of(supervisor, root);
+    let value = saved::encode(&tunnels);
+    if *last != value && saved::save(root, &tunnels) {
+        *last = value;
     }
 }
 
@@ -909,6 +922,18 @@ mod tests {
         plugin.on_project_closed(ROOT);
         plugin.enter(&host.invocation());
         assert!(started(&plugin));
+    }
+
+    #[test]
+    fn a_change_in_the_call_that_closes_the_project_is_saved() {
+        let (host, mut plugin) = ide();
+        let id = start_running(&mut plugin, Visibility::Tailnet);
+        plugin.persist();
+        let rename = crate::edit::Edit { name: Some("web".into()), ..Default::default() };
+        plugin.supervisor.edit(&id, &rename).unwrap();
+        let closed = Event::ProjectClosed(ROOT.into());
+        plugin.handle_events(&[closed], &host.invocation());
+        assert_eq!(saved::load(ROOT)[0].name, "web");
     }
 
     #[test]

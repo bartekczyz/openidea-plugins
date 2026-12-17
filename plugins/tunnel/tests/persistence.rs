@@ -120,9 +120,12 @@ fn a_project_opened_later_auto_starts_on_its_first_window_call() {
     ide.restart();
     assert!(poll_timers(&ide).is_empty(), "not open at startup");
 
-    // Opened: nothing runs until its window calls.
-    ide.host.set_project_root(Some(LATER));
+    // Opened: a call from another project's window starts nothing of it.
+    ide.host.add_project(LATER);
+    shown(&mut ide);
     assert!(poll_timers(&ide).is_empty());
+    // Its own window's first call does.
+    ide.host.set_project_root(Some(LATER));
     let tunnels = shown(&mut ide);
     assert_eq!(tunnels.len(), 1);
     assert_eq!(tunnels[0]["status"], "starting");
@@ -140,6 +143,32 @@ fn a_reopened_project_loads_and_auto_starts_again() {
     assert_eq!(tunnels.len(), 1, "the closed project's tunnel is replaced, not doubled");
     assert_eq!((&tunnels[0]["status"], &tunnels[0]["autoStart"]), (&json!("starting"), &json!(true)));
     assert_ne!(tunnels[0]["id"], "t1");
+}
+
+#[test]
+fn the_last_poll_of_a_replaced_tunnel_shows_its_replacement() {
+    let mut ide = ide();
+    add_auto_start(&mut ide);
+    ide.restart();
+    let old = poll_timers(&ide).pop().unwrap();
+    ide.deliver(Event::ProjectClosed(ROOT.into()));
+    // Reopened: the old tunnel's timer is the first call of its window.
+    ide.fire(&old);
+    let state = ide.last_state();
+    assert_eq!(state["window"], true);
+    let t = &state["tunnels"][0];
+    assert_eq!((&t["id"], &t["status"]), (&json!("t2"), &json!("starting")));
+}
+
+#[test]
+fn a_failed_write_is_tried_again() {
+    let mut ide = ide();
+    ide.host = ide.host.with_capabilities(&["project.read", "clipboard", "events", "process:cloudflared"]);
+    ide.send(ADD_5173).unwrap();
+    assert!(saved(&ide).is_empty());
+    ide.host = ide.host.with_capabilities(&CAPABILITIES);
+    shown(&mut ide);
+    assert_eq!(saved(&ide)[0]["tunnels"][0]["target"], "http://localhost:5173");
 }
 
 #[test]
