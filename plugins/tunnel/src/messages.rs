@@ -20,3 +20,20 @@ pub(crate) fn not_found(program: &str) -> String {
 }
 
 pub(crate) const PUBLIC_LINK_NOTE: &str = "Anyone with this link can open it.";
+
+pub const NOT_RETRYABLE: &str = "Only a stopped or failed tunnel can be started again.";
+
+pub(crate) fn exited(program: &str, code: i32, last_line: Option<&str>) -> String {
+    match last_line {
+        Some(line) => format!("{program} exited with code {code}: {line}"),
+        None => format!("{program} exited with code {code}"),
+    }
+}
+
+pub(crate) fn no_url(program: &str, seconds: u64) -> String {
+    format!("{program} printed no URL within {seconds} seconds.")
+}
+
+pub(crate) fn poll_failed(program: &str, error: &str) -> String {
+    format!("{program} stopped: {error}")
+}

@@ -2,7 +2,7 @@
 
 use openidea_plugin::mock::MockHost;
 use openidea_plugin::{Error, Plugin};
-use tunnel::Tunnel;
+use tunnel::TunnelPlugin;
 use tunnel::failure::{Fix, classify};
 use tunnel::messages::{INVALID_TARGET, TOO_MANY};
 use tunnel::target::{Scheme, parse};
@@ -11,7 +11,7 @@ use tunnel::timer::{is_poll_timer, poll_timer_id};
 #[test]
 fn unknown_command_is_an_error() {
     let host = MockHost::install();
-    let result = Tunnel.run_command("nope", &host.invocation(), None);
+    let result = TunnelPlugin.run_command("nope", &host.invocation(), None);
     assert_eq!(result, Err(Error::Failed("unknown command nope".into())));
 }
 
