@@ -51,7 +51,7 @@ impl Provider for DevTunnels {
 
     fn visibility_note(&self, v: Visibility) -> &'static str {
         match v {
-            Visibility::Private => PRIVATE_LINK_NOTE,
+            Visibility::Private | Visibility::Tailnet => PRIVATE_LINK_NOTE,
             Visibility::Tenant => TENANT_LINK_NOTE,
             Visibility::Public => DEVTUNNEL_PUBLIC_NOTE,
         }
@@ -173,7 +173,7 @@ impl Setup {
             None => (None, vec![Create, Port]),
             Some(e) if e.visibility == Some(visibility) => (Some(e.id), vec![]),
             Some(e) => match visibility {
-                Visibility::Private => (Some(e.id), vec![Reset]),
+                Visibility::Private | Visibility::Tailnet => (Some(e.id), vec![Reset]),
                 Visibility::Tenant => (Some(e.id), vec![Reset, Tenant]),
                 Visibility::Public => (Some(e.id), vec![Reset, Public]),
             },
@@ -251,11 +251,6 @@ pub fn is_auth_error(line: &str) -> bool {
 /// An output line saying the tunnel no longer exists.
 pub fn is_gone(line: &str) -> bool {
     mentions(line, &GONE_ERRORS)
-}
-
-/// Whether `target` is a port on this machine.
-pub fn is_local(target: &Target) -> bool {
-    ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| target.host.eq_ignore_ascii_case(h))
 }
 
 #[cfg(test)]
@@ -610,10 +605,10 @@ mod tests {
             "[::1]:8080",
             "https://localhost:8443",
         ] {
-            assert!(is_local(&parse(ok).unwrap()), "{ok}");
+            assert!(parse(ok).unwrap().is_local(), "{ok}");
         }
         for bad in ["example.com:80", "192.168.1.5:3000", "http://localhost.evil.com", "0.0.0.0:80"] {
-            assert!(!is_local(&parse(bad).unwrap()), "{bad}");
+            assert!(!parse(bad).unwrap().is_local(), "{bad}");
         }
     }
 }

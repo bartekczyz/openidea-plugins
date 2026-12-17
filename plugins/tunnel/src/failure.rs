@@ -32,7 +32,11 @@ pub fn classify(error: &Error, program: &str) -> Failure {
         Error::Denied(m) if m.contains("not trusted") => Failure::new(messages::untrusted(program), &[]),
         Error::Denied(_) => Failure::new(messages::not_allowed(program), &[Fix::OpenPermissions]),
         Error::Failed(m) if m.contains("was not found on PATH when this permission was allowed") => {
-            Failure::new(messages::not_found(program), &[Fix::Install, Fix::OpenPermissions])
+            let message = match program == crate::tailscale::PROGRAM {
+                true => format!("{} {}", messages::not_found(program), messages::TAILSCALE_APP_CLI),
+                false => messages::not_found(program),
+            };
+            Failure::new(message, &[Fix::Install, Fix::OpenPermissions])
         }
         // The host's text, or the supervisor's own refusal.
         Error::Invalid(m)
@@ -105,6 +109,16 @@ mod tests {
         );
         let f = classify(&e, PROGRAM);
         assert_eq!(f.message, messages::not_found(PROGRAM));
+        assert_eq!(f.fixes, [Fix::Install, Fix::OpenPermissions]);
+    }
+
+    #[test]
+    fn tailscale_missing_mentions_the_app_cli() {
+        let e = Error::Failed(
+            "process:tailscale: `tailscale` was not found on PATH when this permission was allowed.".into(),
+        );
+        let f = classify(&e, "tailscale");
+        assert_eq!(f.message, format!("{} {}", messages::not_found("tailscale"), messages::TAILSCALE_APP_CLI));
         assert_eq!(f.fixes, [Fix::Install, Fix::OpenPermissions]);
     }
 

@@ -1,0 +1,1 @@
+error getting serve config: getting serve config: Failed to connect to local Tailscale daemon for /localapi/v0/serve-config; not running? Error: dial unix /var/run/tailscaled.socket: connect: no such file or directory

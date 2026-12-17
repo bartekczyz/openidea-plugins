@@ -1,5 +1,7 @@
 //! Every user-facing string of the plugin. Ellipses are plain ASCII.
 
+use crate::tunnel::Visibility;
+
 pub const INVALID_TARGET: &str = "Enter a port (1–65535), host:port or an http(s) URL.";
 pub const TOO_MANY: &str = "At most 8 tunnels can run at once. Stop one first.";
 
@@ -83,10 +85,45 @@ pub(crate) const SIGN_IN: &str = "Sign In to Dev Tunnels";
 pub(crate) const PROVIDER_PROMPT: &str = "Share with";
 pub(crate) const CLOUDFLARE_NOTE: &str = "Public link, new URL each time, no account";
 pub(crate) const DEVTUNNELS_NOTE: &str = "Private, organization or public link; needs a Microsoft or GitHub sign-in";
+pub(crate) const TAILSCALE_NOTE: &str = "Tailnet or public (Funnel) link; needs Tailscale running";
+pub(crate) const TAILNET_LINK_NOTE: &str = "Only people and devices in your tailnet can open it.";
+pub(crate) const TAILSCALE_APP_CLI: &str = "On a Mac with the App Store app, use its Install CLI option, or choose /Applications/Tailscale.app/Contents/MacOS/Tailscale for process:tailscale in Settings › Plugins.";
+#[allow(dead_code)] // used by the plugin wiring
+pub(crate) const TAILSCALE_NOT_RUNNING: &str =
+    "Tailscale is not running or not signed in. Start Tailscale, sign in, then retry.";
+
+#[allow(dead_code)] // used by the plugin wiring
+pub(crate) fn enable_funnel(link: &str) -> String {
+    format!("Enable Funnel in the Tailscale admin console, then retry: {link}")
+}
+
+#[allow(dead_code)] // used by the plugin wiring
+pub(crate) fn enable_https(link: &str) -> String {
+    format!("Enable HTTPS in the Tailscale admin console, then retry: {link}")
+}
+
+#[allow(dead_code)] // used by the plugin wiring
+pub(crate) fn port_in_use(port: u16) -> String {
+    format!(
+        "HTTPS port {port} is already served by another Tailscale config. Turn it off with `tailscale serve --https={port} off`, or Retry to use another port."
+    )
+}
+
+pub(crate) fn no_free_port(v: Visibility) -> String {
+    match v {
+        Visibility::Public => {
+            "All HTTPS ports Tailscale Funnel allows (443, 8443, 10000) are in use. Stop a Tailscale tunnel first."
+                .into()
+        }
+        _ => "All HTTPS ports for Tailscale tunnels are in use. Stop a Tailscale tunnel first.".into(),
+    }
+}
+
 pub(crate) const VISIBILITY_PROMPT: &str = "Who can open the link";
 pub(crate) const PRIVATE: (&str, &str) = ("Private", "Only you, after signing in");
 pub(crate) const TENANT: (&str, &str) = ("Tenant", "Your Microsoft Entra organization");
 pub(crate) const PUBLIC: (&str, &str) = ("Public", "Anyone with the link");
+pub(crate) const TAILNET: (&str, &str) = ("Tailnet", "People and devices in your tailnet");
 pub(crate) const KEEP_PROMPT: &str = "Tunnel URL";
 pub(crate) const NEW_URL: (&str, &str) = ("New URL each time", "The tunnel is deleted when it stops");
 pub(crate) const KEEP_URL: (&str, &str) = ("Keep the same URL", "Reuse this tunnel next time");

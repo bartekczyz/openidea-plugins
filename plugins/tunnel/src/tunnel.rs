@@ -20,6 +20,7 @@ pub enum Visibility {
     Private,
     Tenant,
     Public,
+    Tailnet,
 }
 
 impl Visibility {
@@ -28,6 +29,7 @@ impl Visibility {
             Self::Private => "private",
             Self::Tenant => "tenant",
             Self::Public => "public",
+            Self::Tailnet => "tailnet",
         }
     }
 
@@ -37,6 +39,7 @@ impl Visibility {
             Self::Private => messages::PRIVATE.0,
             Self::Tenant => messages::TENANT.0,
             Self::Public => messages::PUBLIC.0,
+            Self::Tailnet => messages::TAILNET.0,
         }
     }
 
@@ -45,6 +48,7 @@ impl Visibility {
             "private" => Some(Self::Private),
             "tenant" => Some(Self::Tenant),
             "public" => Some(Self::Public),
+            "tailnet" => Some(Self::Tailnet),
             _ => None,
         }
     }
@@ -273,7 +277,7 @@ mod tests {
 
     #[test]
     fn visibility_round_trip() {
-        for v in [Visibility::Private, Visibility::Tenant, Visibility::Public] {
+        for v in [Visibility::Private, Visibility::Tenant, Visibility::Public, Visibility::Tailnet] {
             assert_eq!(Visibility::parse(v.as_str()), Some(v));
         }
         assert_eq!(Visibility::parse("Public"), None);

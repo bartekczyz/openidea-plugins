@@ -1,7 +1,6 @@
 //! What forward-port asks after the target: the provider and its options, the last
 //! choice of the project first.
 
-use crate::devtunnel::is_local;
 use crate::messages;
 use crate::provider::{ProviderId, provider};
 use crate::supervisor::NewTunnel;
@@ -36,6 +35,7 @@ fn visibility_choice(v: Visibility) -> Choice {
         Visibility::Private => messages::PRIVATE,
         Visibility::Tenant => messages::TENANT,
         Visibility::Public => messages::PUBLIC,
+        Visibility::Tailnet => messages::TAILNET,
     };
     (v.as_str(), label, description)
 }
@@ -44,6 +44,7 @@ fn provider_choice(id: ProviderId) -> Choice {
     let description = match id {
         ProviderId::Cloudflare => messages::CLOUDFLARE_NOTE,
         ProviderId::DevTunnels => messages::DEVTUNNELS_NOTE,
+        ProviderId::Tailscale => messages::TAILSCALE_NOTE,
     };
     (id.as_str(), provider(id).name(), description)
 }
@@ -63,7 +64,7 @@ fn keep_key(root: &str) -> String {
 
 /// Refuses a target the provider can't share.
 pub(crate) fn check_target(id: ProviderId, target: &Target) -> Result<(), String> {
-    match provider(id).local_only() && !is_local(target) {
+    match provider(id).local_only() && !target.is_local() {
         true => Err(messages::LOCAL_ONLY.into()),
         false => Ok(()),
     }
@@ -71,7 +72,7 @@ pub(crate) fn check_target(id: ProviderId, target: &Target) -> Result<(), String
 
 /// Asks how to share `target` from the project at `root`.
 pub fn new_tunnel(root: &str, target: Target) -> Result<NewTunnel, Error> {
-    let choices = [ProviderId::Cloudflare, ProviderId::DevTunnels].map(provider_choice);
+    let choices = ProviderId::all().iter().copied().map(provider_choice).collect::<Vec<_>>();
     let chosen = pick(messages::PROVIDER_PROMPT, &choices, &last_provider_key(root))?;
     let id = ProviderId::parse(&chosen).ok_or(Error::Cancelled)?;
     check_target(id, &target).map_err(Error::Invalid)?;
