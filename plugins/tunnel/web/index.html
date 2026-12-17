@@ -3,8 +3,49 @@
   <head>
     <meta charset="utf-8" />
     <title>Tunnels</title>
+    <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <p>Tunnels</p>
+    <div class="toolbar" role="toolbar" aria-label="Tunnels">
+      <button type="button" id="forward-open">Forward a Port</button>
+      <button type="button" id="stop-all" disabled>Stop All</button>
+      <span id="summary" class="summary" aria-live="polite"></span>
+    </div>
+
+    <form id="forward-form" class="forward-form" hidden novalidate>
+      <div class="form-row">
+        <label for="target">Port or URL</label>
+        <input id="target" name="target" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="5173" aria-describedby="add-error" />
+        <label for="provider">Provider</label>
+        <select id="provider" name="provider"></select>
+        <button type="submit" id="forward-submit" class="primary">Forward</button>
+        <button type="button" id="forward-cancel">Cancel</button>
+      </div>
+      <p id="add-error" class="error" role="alert"></p>
+      <p id="provider-note" class="note"></p>
+      <ul id="unavailable" class="unavailable"></ul>
+    </form>
+
+    <div id="empty" class="empty" hidden>
+      <p>No forwarded ports.</p>
+      <button type="button" id="empty-forward" class="link-button">Forward a port to share it with a link</button>
+    </div>
+
+    <table id="tunnels" class="tunnels" hidden>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Local target</th>
+          <th scope="col">Forwarded address</th>
+          <th scope="col">Provider</th>
+          <th scope="col">Visibility</th>
+          <th scope="col">Status</th>
+          <th scope="col"><span class="visually-hidden">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <script src="app.js"></script>
   </body>
 </html>
