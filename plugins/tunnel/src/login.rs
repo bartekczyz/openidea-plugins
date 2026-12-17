@@ -2,7 +2,7 @@
 //! polled by the `devtunnel:login` timer, then the action that waited for it runs.
 
 use crate::devtunnel::{self, is_signed_in};
-use crate::failure::classify;
+use crate::failure::{self, classify};
 use crate::host_child::HostChild;
 use crate::provider::{ProviderId, provider};
 use crate::supervisor::{NewTunnel, TunnelProcess};
@@ -96,7 +96,8 @@ impl TunnelPlugin {
                 Ok(true) => {}
                 Ok(false) => {
                     return match self.sign_in(project, Pending::Start(new)) {
-                        Ok(()) => Begin::SigningIn,
+                        Ok(true) => Begin::SigningIn,
+                        Ok(false) => Begin::NotStarted,
                         Err(error) => Begin::Refused(error),
                     };
                 }
@@ -121,10 +122,12 @@ impl TunnelPlugin {
     }
 
     /// Asks how to sign in and starts `devtunnel user login`; `pending` runs when it succeeds.
-    fn sign_in(&mut self, project: &Project, pending: Pending) -> Result<(), Error> {
+    /// Whether the login started.
+    fn sign_in(&mut self, project: &Project, pending: Pending) -> Result<bool, Error> {
         if self.signing_in.is_some() {
             return Err(Error::Invalid(messages::SIGN_IN_BUSY.into()));
         }
+        let root = project.root()?;
         let github = picks::sign_in_with_github()?;
         let child = match host::start(&devtunnel::login(github), Some(project)) {
             Ok(child) => child,
@@ -132,13 +135,17 @@ impl TunnelPlugin {
                 let failure = classify(&error, devtunnel::PROGRAM);
                 let devtunnels = provider(ProviderId::DevTunnels);
                 send(project, &notify::sign_in_failed(&failure.message, &failure.fixes, devtunnels));
-                return Ok(());
+                return Ok(false);
             }
         };
-        host::schedule(LOGIN_TIMER, POLL_MS)?;
-        let process = Box::new(HostChild(child));
-        self.signing_in = Some(Box::new(SignIn::new(process, project.root()?, pending, (self.clock)())));
-        Ok(())
+        let mut process = Box::new(HostChild(child));
+        if let Err(error) = host::schedule(LOGIN_TIMER, POLL_MS) {
+            // Nothing would poll it.
+            process.kill();
+            return Err(error);
+        }
+        self.signing_in = Some(Box::new(SignIn::new(process, root, pending, (self.clock)())));
+        Ok(true)
     }
 
     pub(crate) fn poll_sign_in(&mut self, ctx: &Invocation) {
@@ -157,23 +164,33 @@ impl TunnelPlugin {
         }
     }
 
+    /// Runs what waited for the sign-in; what can't run is told to the project that signed in
+    /// (or the window's).
     fn after_sign_in(&mut self, ctx: &Invocation, root: &str, pending: Pending) {
+        let devtunnels = provider(ProviderId::DevTunnels);
+        let told = project_for(root, ctx).or_else(|| ctx.project());
         match pending {
-            Pending::Start(new) => {
-                if let Some(project) = project_for(&new.project, ctx) {
+            Pending::Start(new) => match project_for(&new.project, ctx) {
+                Some(project) => {
                     let (label, id) = (new.target.label(), new.provider);
                     if let Err(error) = self.start_tunnel(ctx, &project, new) {
                         report_failure(Some(&project), &label, &error, None, id);
                     }
                 }
-            }
+                None => {
+                    let message = notify::failed(&new.target.label(), messages::PROJECT_CLOSED, None, &[], devtunnels);
+                    told.inspect(|p| send(p, &message));
+                }
+            },
             Pending::Retry(id) => {
-                let _ = self.retry(ctx, &id);
+                let label = self.supervisor.tunnel(&id).map_or_else(|| id.clone(), |t| t.target.label());
+                if let Err(error) = self.retry(ctx, &id) {
+                    let message = notify::failed(&label, &failure::text(&error), None, &[], devtunnels);
+                    told.inspect(|p| send(p, &message));
+                }
             }
             Pending::Nothing => {
-                if let Some(project) = project_for(root, ctx) {
-                    send(&project, &notify::signed_in());
-                }
+                told.inspect(|p| send(p, &notify::signed_in()));
             }
         }
     }

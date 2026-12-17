@@ -157,3 +157,24 @@ fn a_kept_tunnel_outlives_stop_all() {
     assert_eq!(ide.run("stop-all", None), Ok(Some("Stopped 1 tunnel.".into())));
     assert!(ide.host.timers().is_empty(), "nothing to delete");
 }
+
+#[test]
+fn a_refused_login_is_reported_and_does_not_count_as_a_start() {
+    let mut ide = Ide::with_capabilities(&[&CAPABILITIES[..], &["process:cloudflared"]].concat());
+    ide.host.on_process("devtunnel", |_, _| {
+        Ok(ProcessOutput { status: Some(0), stdout: SIGNED_OUT.into(), stderr: String::new() })
+    });
+    for port in 3000..3008 {
+        ide.forward(&port.to_string()).unwrap();
+    }
+    // The host runs at most 8 children: the login can't start.
+    assert_eq!(ide.forward_with(&["4000", "devtunnel", "private", "new", "microsoft"]), Ok(None));
+    assert!(!ide.host.timers().contains_key(LOGIN_TIMER));
+    let errors = ide.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].notification.title, "Couldn't sign in to Dev Tunnels");
+    assert_eq!(stored(&ide, "last-target:"), ["3007"]);
+    // Nothing is signing in, so signing in is not refused as busy.
+    ide.host.answer_next_prompt(Some(&["github"]));
+    assert_eq!(ide.run("sign-in", None), Ok(None));
+}

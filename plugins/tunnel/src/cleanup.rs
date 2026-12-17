@@ -84,8 +84,13 @@ impl TunnelPlugin {
             return;
         }
         let Ok(child) = host::start(&devtunnel::delete(remote), project) else { return };
-        self.deletions.add(key, Box::new(HostChild(child)), (self.clock)());
-        let _ = host::schedule(DELETE_TIMER, POLL_MS);
+        let mut process = Box::new(HostChild(child));
+        if host::schedule(DELETE_TIMER, POLL_MS).is_err() {
+            // Nothing would poll it.
+            process.kill();
+            return;
+        }
+        self.deletions.add(key, process, (self.clock)());
     }
 
     /// Polls the deletions, forgets the deleted tunnels and keeps polling while any runs.

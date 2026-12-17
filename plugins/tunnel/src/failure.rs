@@ -46,6 +46,14 @@ pub fn classify(error: &Error, program: &str) -> Failure {
     }
 }
 
+/// The text of an error, without the kind the host prefixes.
+pub fn text(error: &Error) -> String {
+    match error {
+        Error::NotFound(m) | Error::Invalid(m) | Error::Failed(m) => m.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn devtunnel_says(tunnel: &Tunnel, says: fn(&str) -> bool) -> bool {
     tunnel.provider == ProviderId::DevTunnels && tunnel.run_output().iter().any(|line| says(line))
 }
@@ -144,6 +152,14 @@ mod tests {
             keep_url,
             devtunnel_id: Some("abc.euw".into()),
         }
+    }
+
+    #[test]
+    fn text_drops_the_kind() {
+        assert_eq!(text(&Error::NotFound(messages::NO_TUNNEL.into())), messages::NO_TUNNEL);
+        assert_eq!(text(&Error::Invalid("bad".into())), "bad");
+        assert_eq!(text(&Error::Failed("boom".into())), "boom");
+        assert_eq!(text(&Error::Cancelled), "cancelled");
     }
 
     #[test]
