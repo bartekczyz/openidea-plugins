@@ -1,12 +1,25 @@
 //! Cloudflare quick tunnels through `cloudflared`.
 
-use crate::provider::{Provider, ProviderId, Stream};
+use crate::provider::{HostOnly, Launch, Provider, ProviderId, Stream};
 use crate::target::Target;
+use crate::tunnel::Visibility;
 use openidea_plugin::host::Command;
 
 pub struct Cloudflare;
 
 const HOST_SUFFIX: &str = ".trycloudflare.com";
+
+impl Cloudflare {
+    /// The `cloudflared` command that publishes `target`.
+    pub fn command(&self, target: &Target) -> Command {
+        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
+    }
+
+    /// Publishing `target` needs no setup.
+    pub fn launch(&self, target: &Target) -> Box<dyn Launch> {
+        Box::new(HostOnly(self.command(target)))
+    }
+}
 
 /// Where `cloudflared` looks for its config.
 pub const CONFIG_DIRS: [&str; 5] =
@@ -22,10 +35,6 @@ impl Provider for Cloudflare {
         "Cloudflare"
     }
 
-    fn visibility(&self) -> &'static str {
-        "Public"
-    }
-
     fn program(&self) -> &'static str {
         "cloudflared"
     }
@@ -34,12 +43,12 @@ impl Provider for Cloudflare {
         "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
     }
 
-    fn command(&self, target: &Target) -> Command {
-        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
-    }
-
     fn url_stream(&self) -> Stream {
         Stream::Stderr
+    }
+
+    fn visibilities(&self) -> &'static [Visibility] {
+        &[Visibility::Public]
     }
 
     fn parse_url(&self, line: &str) -> Option<String> {
@@ -81,6 +90,14 @@ mod tests {
         assert_eq!(c.program, "cloudflared");
         assert_eq!(c.args, ["tunnel", "--no-autoupdate", "--url", "http://localhost:5173"]);
         assert!(c.env.is_empty());
+    }
+
+    #[test]
+    fn launch_is_the_host_command_only() {
+        let target = parse("5173").unwrap();
+        let mut launch = Cloudflare.launch(&target);
+        assert_eq!(launch.next(None), Ok(crate::provider::Step::Host(Cloudflare.command(&target))));
+        assert_eq!(launch.remote_id(), None);
     }
 
     #[test]

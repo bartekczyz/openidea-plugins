@@ -2,21 +2,18 @@
 //! badge and status bar item of the window it belongs to.
 
 use crate::failure::classify;
+use crate::login::Begin;
+use crate::picks::{self, last_provider_key};
 use crate::protocol::{self, FixKind, ProviderState, Request};
 use crate::provider::{ProviderId, provider};
-use crate::timer::root_hash;
 use crate::tunnel::Tunnel;
-use crate::{TunnelPlugin, messages, open_install_page, target, window, window_project, window_root};
+use crate::{TunnelPlugin, last_target_key, messages, open_install_page, target, window, window_project, window_root};
 use openidea_plugin::host;
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Project};
 
 /// The view id, also the id of the window's status bar item.
 pub(crate) const VIEW: &str = "tunnels";
-
-fn last_provider_key(root: &str) -> String {
-    format!("last-provider:{}", root_hash(root))
-}
 
 /// A page request about a tunnel that is gone, not in this window or not in the state
 /// it expected is a race with the page, not a failure: the state that follows corrects it.
@@ -103,8 +100,16 @@ impl TunnelPlugin {
     ) -> Result<(), String> {
         let target = target::parse(input)?;
         let id = ProviderId::parse(provider_id).ok_or_else(|| messages::UNKNOWN_PROVIDER.to_string())?;
-        let program = provider(id).program();
-        self.start_tunnel(ctx, project, root, input, target, id).map_err(|error| classify(&error, program).message)?;
+        // A page message can't ask: Dev Tunnels uses the project's last choices.
+        let new = picks::remembered(root, target, id)?;
+        match self.begin(ctx, project, new) {
+            Begin::Started | Begin::SigningIn => {}
+            Begin::NotStarted => return Err(messages::SIGN_IN_FAILED.into()),
+            Begin::Failed(error) => return Err(classify(&error, provider(id).program()).message),
+            Begin::Refused(Error::Invalid(m)) if m == messages::SIGN_IN_BUSY => return Err(m),
+            Begin::Refused(_) => return Err(messages::SIGN_IN_FIRST.into()),
+        }
+        let _ = host::storage::set(&last_target_key(root), input.trim());
         let _ = host::storage::set(&last_provider_key(root), id.as_str());
         Ok(())
     }
@@ -151,8 +156,11 @@ impl TunnelPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervisor::TunnelProcess;
+    use crate::cloudflare::Cloudflare;
+    use crate::provider::Launch;
+    use crate::supervisor::{NewTunnel, TunnelProcess};
     use crate::timer::poll_timer_id;
+    use crate::tunnel::Visibility;
     use openidea_plugin::host::Chunk;
     use openidea_plugin::mock::MockHost;
     use openidea_plugin::{Plugin, StatusMenuEntry};
@@ -174,16 +182,29 @@ mod tests {
         fn kill(&mut self) {}
     }
 
+    /// A Cloudflare tunnel of `ROOT` to `target`, not from a window.
+    fn cloudflare(target: &str) -> (NewTunnel, Box<dyn Launch>) {
+        let target = target::parse(target).unwrap();
+        let launch = Cloudflare.launch(&target);
+        let visibility = Visibility::Public;
+        let new = NewTunnel {
+            project: ROOT.into(),
+            target,
+            provider: ProviderId::Cloudflare,
+            visibility,
+            keep_url: false,
+            from_window: false,
+        };
+        (new, launch)
+    }
+
     /// A plugin with a live tunnel `t1` in `ROOT`, polled as the IDE would.
     fn live() -> (MockHost, TunnelPlugin) {
         let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
         let mut plugin = TunnelPlugin::with_clock(|| 0);
-        let target = target::parse("5173").unwrap();
-        let start = plugin
-            .supervisor
-            .start(ROOT, target, ProviderId::Cloudflare, false, 0, |_| Ok(Box::new(Cloudflared(false))));
-        let id = start.unwrap();
-        plugin.schedule_poll(ROOT, &id).unwrap();
+        let (new, launch) = cloudflare("5173");
+        let id = plugin.supervisor.start(new, launch, 0, |_| Ok(Box::new(Cloudflared(false)))).unwrap();
+        plugin.schedule_poll(None, ROOT, &id).unwrap();
         let timer = poll_timer_id(ROOT, &id);
         let event = host.fire_timer(&timer).unwrap();
         plugin.handle_events(&[event], &host.invocation());
@@ -195,10 +216,10 @@ mod tests {
         let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
         let mut plugin = TunnelPlugin::with_clock(|| 0);
         for port in 3000..3008 {
-            let target = target::parse(&port.to_string()).unwrap();
+            let (new, launch) = cloudflare(&port.to_string());
             let start = |_: &_| -> Result<Box<dyn TunnelProcess>, Error> { Ok(Box::new(Cloudflared(false))) };
-            let id = plugin.supervisor.start(ROOT, target, ProviderId::Cloudflare, false, 0, start).unwrap();
-            plugin.schedule_poll(ROOT, &id).unwrap();
+            let id = plugin.supervisor.start(new, launch, 0, start).unwrap();
+            plugin.schedule_poll(None, ROOT, &id).unwrap();
         }
         // A start in another project's window polls them all: they go live there.
         host.set_project_root(Some("/other"));

@@ -21,6 +21,13 @@ pub(crate) fn not_found(program: &str) -> String {
 
 pub(crate) const PUBLIC_LINK_NOTE: &str = "Anyone with this link can open it.";
 
+pub(crate) const PRIVATE_LINK_NOTE: &str = "Only you can open it, after signing in to Dev Tunnels.";
+pub(crate) const TENANT_LINK_NOTE: &str = "People in your Microsoft Entra organization can open it, after signing in.";
+pub(crate) const DEVTUNNEL_PUBLIC_NOTE: &str =
+    "Anyone with this link can open it. Visitors see a Dev Tunnels warning page on their first visit.";
+pub const LOCAL_ONLY: &str = "Dev Tunnels can share only a port on this computer (localhost).";
+pub(crate) const NO_TUNNEL_ID: &str = "devtunnel created no tunnel id.";
+
 pub(crate) const NOT_RETRYABLE: &str = "Only a stopped or failed tunnel can be started again.";
 
 pub(crate) fn exited(program: &str, code: i32, last_line: Option<&str>) -> String {
@@ -34,11 +41,16 @@ pub(crate) fn no_url(program: &str, seconds: u64) -> String {
     format!("{program} printed no URL within {seconds} seconds.")
 }
 
+pub(crate) fn step_timeout(program: &str, seconds: u64) -> String {
+    format!("{program} did not finish setting up the tunnel within {seconds} seconds.")
+}
+
 pub(crate) fn poll_failed(program: &str, error: &str) -> String {
     format!("{program} stopped: {error}")
 }
 
 pub(crate) const NO_PROJECT: &str = "Open a project to share a port.";
+pub(crate) const PROJECT_CLOSED: &str = "The tunnel's project is no longer open.";
 pub(crate) const TARGET_PROMPT: &str = "Port or URL to share";
 pub const NO_TUNNEL: &str = "That tunnel is no longer running.";
 const NO_TUNNELS: &str = "No tunnels are running.";
@@ -66,6 +78,29 @@ pub(crate) const COPY_LINK: &str = "Copy Link";
 pub(crate) const OPEN_IN_BROWSER: &str = "Open in Browser";
 pub(crate) const RETRY: &str = "Retry";
 pub(crate) const OPEN_PERMISSIONS: &str = "Open Permissions";
+pub(crate) const SIGN_IN: &str = "Sign In to Dev Tunnels";
+
+pub(crate) const PROVIDER_PROMPT: &str = "Share with";
+pub(crate) const CLOUDFLARE_NOTE: &str = "Public link, new URL each time, no account";
+pub(crate) const DEVTUNNELS_NOTE: &str = "Private, organization or public link; needs a Microsoft or GitHub sign-in";
+pub(crate) const VISIBILITY_PROMPT: &str = "Who can open the link";
+pub(crate) const PRIVATE: (&str, &str) = ("Private", "Only you, after signing in");
+pub(crate) const TENANT: (&str, &str) = ("Tenant", "Your Microsoft Entra organization");
+pub(crate) const PUBLIC: (&str, &str) = ("Public", "Anyone with the link");
+pub(crate) const KEEP_PROMPT: &str = "Tunnel URL";
+pub(crate) const NEW_URL: (&str, &str) = ("New URL each time", "The tunnel is deleted when it stops");
+pub(crate) const KEEP_URL: (&str, &str) = ("Keep the same URL", "Reuse this tunnel next time");
+
+pub(crate) const SIGN_IN_PROMPT: &str = "Sign in to Dev Tunnels with";
+pub(crate) const MICROSOFT: &str = "Microsoft account or Entra ID";
+pub(crate) const GITHUB: &str = "GitHub";
+pub const SIGN_IN_BUSY: &str = "Finish signing in to Dev Tunnels in your browser first.";
+pub const SIGN_IN_FIRST: &str = "Sign in to Dev Tunnels first: run Forward a Port... and choose Dev Tunnels.";
+pub const SIGN_IN_TIMEOUT: &str = "Signing in to Dev Tunnels timed out.";
+pub(crate) const SIGN_IN_FAILED: &str = "Couldn't sign in to Dev Tunnels";
+pub(crate) const SIGNED_IN: &str = "Signed in to Dev Tunnels";
+pub(crate) const TUNNEL_GONE: &str =
+    "The tunnel no longer exists (unused tunnels expire after 30 days). Retry creates a new one.";
 
 pub(crate) const CONFIG_WARNING_TITLE: &str = "cloudflared config may override this tunnel";
 

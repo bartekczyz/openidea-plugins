@@ -23,7 +23,7 @@ pub(crate) fn live(tunnel: &Tunnel, url: &str, provider: &dyn Provider, copied: 
     Message {
         level: NotificationLevel::Info,
         title: messages::shared(&tunnel.target.label()),
-        body: messages::live_body(url, provider.visibility_note(), copied),
+        body: messages::live_body(url, provider.visibility_note(tunnel.visibility), copied),
         actions: vec![
             NotificationAction::new(messages::COPY_LINK, "copy-url").argument(id),
             NotificationAction::new(messages::OPEN_IN_BROWSER, "open-url").argument(id),
@@ -33,17 +33,45 @@ pub(crate) fn live(tunnel: &Tunnel, url: &str, provider: &dyn Provider, copied: 
 
 /// A share that failed. `retry` is the id of the tunnel to start again, when there is one.
 pub(crate) fn failed(label: &str, body: &str, retry: Option<&str>, fixes: &[Fix], provider: &dyn Provider) -> Message {
-    let retry = retry.map(|id| NotificationAction::new(messages::RETRY, "retry").argument(id));
-    let fixes = fixes.iter().map(|fix| match fix {
+    let retry_button = retry.map(|id| NotificationAction::new(messages::RETRY, "retry").argument(id));
+    let fixes = fixes.iter().map(|fix| fix_button(*fix, retry, provider));
+    error(messages::share_failed(label), body, retry_button.into_iter().chain(fixes).collect())
+}
+
+/// Signing in to Dev Tunnels failed.
+pub(crate) fn sign_in_failed(body: &str, fixes: &[Fix], provider: &dyn Provider) -> Message {
+    let buttons = fixes.iter().map(|fix| fix_button(*fix, None, provider)).collect();
+    error(messages::SIGN_IN_FAILED.into(), body, buttons)
+}
+
+/// Signed in to Dev Tunnels, with nothing left to do.
+pub(crate) fn signed_in() -> Message {
+    Message {
+        level: NotificationLevel::Info,
+        title: messages::SIGNED_IN.into(),
+        body: String::new(),
+        actions: Vec::new(),
+    }
+}
+
+fn error(title: String, body: &str, mut actions: Vec<NotificationAction>) -> Message {
+    actions.truncate(MAX_BUTTONS);
+    Message { level: NotificationLevel::Error, title, body: body.to_string(), actions }
+}
+
+/// The button of a fix. Signing in retries the tunnel `retry` afterwards.
+fn fix_button(fix: Fix, retry: Option<&str>, provider: &dyn Provider) -> NotificationAction {
+    match fix {
         Fix::OpenPermissions => NotificationAction::new(messages::OPEN_PERMISSIONS, "open-permissions"),
         Fix::Install => NotificationAction::new(messages::install(provider.program()), "install-cli")
             .argument(provider.id().as_str()),
-    });
-    Message {
-        level: NotificationLevel::Error,
-        title: messages::share_failed(label),
-        body: body.to_string(),
-        actions: retry.into_iter().chain(fixes).take(MAX_BUTTONS).collect(),
+        Fix::SignIn => {
+            let button = NotificationAction::new(messages::SIGN_IN, "sign-in");
+            match retry {
+                Some(id) => button.argument(id),
+                None => button,
+            }
+        }
     }
 }
 
@@ -62,7 +90,7 @@ mod tests {
     use super::*;
     use crate::provider::{ProviderId, provider};
     use crate::target::parse;
-    use crate::tunnel::Status;
+    use crate::tunnel::{Status, Visibility};
 
     fn tunnel() -> Tunnel {
         Tunnel {
@@ -71,14 +99,16 @@ mod tests {
             project: "/p".into(),
             target: parse("5173").unwrap(),
             provider: ProviderId::Cloudflare,
-            visibility: "Public",
             status: Status::Live,
             url: Some("https://a.trycloudflare.com".into()),
             error: None,
+            fixes: Vec::new(),
             output: Vec::new(),
             run_lines: 0,
-            started_at_ms: 0,
             from_window: true,
+            visibility: Visibility::Public,
+            keep_url: false,
+            devtunnel_id: None,
         }
     }
 
@@ -137,6 +167,46 @@ mod tests {
         let m = failed("x", "b", Some("t1"), &[Fix::Install, Fix::OpenPermissions, Fix::Install], cloudflare());
         assert_eq!(m.actions.len(), MAX_BUTTONS);
         assert_eq!(m.actions[0].command, "retry");
+    }
+
+    #[test]
+    fn live_message_tells_who_can_open_a_dev_tunnel() {
+        let t = Tunnel { provider: ProviderId::DevTunnels, visibility: Visibility::Tenant, ..tunnel() };
+        let m = live(&t, "https://a-5173.euw.devtunnels.ms", provider(ProviderId::DevTunnels), false);
+        assert_eq!(
+            m.body,
+            "https://a-5173.euw.devtunnels.ms\nPeople in your Microsoft Entra organization can open it, after signing in."
+        );
+    }
+
+    #[test]
+    fn sign_in_fix_retries_the_tunnel() {
+        let dt = provider(ProviderId::DevTunnels);
+        let m = failed("x", "b", Some("t2"), &[Fix::SignIn, Fix::Install], dt);
+        assert_eq!(
+            m.actions,
+            [
+                NotificationAction::new("Retry", "retry").argument("t2"),
+                NotificationAction::new("Sign In to Dev Tunnels", "sign-in").argument("t2"),
+                NotificationAction::new("Install devtunnel", "install-cli").argument("devtunnel"),
+            ]
+        );
+        let m = failed("x", "b", None, &[Fix::SignIn], dt);
+        assert_eq!(m.actions, [NotificationAction::new("Sign In to Dev Tunnels", "sign-in")]);
+    }
+
+    #[test]
+    fn sign_in_messages() {
+        let m =
+            sign_in_failed("devtunnel exited with code 1", &[Fix::OpenPermissions], provider(ProviderId::DevTunnels));
+        assert_eq!((m.level, m.title.as_str()), (NotificationLevel::Error, "Couldn't sign in to Dev Tunnels"));
+        assert_eq!(m.body, "devtunnel exited with code 1");
+        assert_eq!(m.actions, [NotificationAction::new("Open Permissions", "open-permissions")]);
+        let m = signed_in();
+        assert_eq!(
+            (m.level, m.title.as_str(), m.actions.len()),
+            (NotificationLevel::Info, "Signed in to Dev Tunnels", 0)
+        );
     }
 
     #[test]

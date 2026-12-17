@@ -49,7 +49,7 @@ impl ProviderState {
         Self {
             id: provider.id().as_str(),
             name: provider.name(),
-            note: provider.visibility_note(),
+            note: provider.note(),
             available: failure.is_none(),
             reason: failure.map(|f| f.message.clone()),
             fixes: failure.map(|f| f.fixes.iter().map(|fix| fix_name(*fix)).collect()).unwrap_or_default(),
@@ -61,6 +61,8 @@ fn fix_name(fix: Fix) -> &'static str {
     match fix {
         Fix::OpenPermissions => "permissions",
         Fix::Install => "install",
+        // A tunnel's fix, not a provider's: the page has no button for it.
+        Fix::SignIn => "sign-in",
     }
 }
 
@@ -86,7 +88,7 @@ impl<'a> TunnelView<'a> {
             target: t.target.label(),
             provider: t.provider.as_str(),
             provider_name: crate::provider::provider(t.provider).name(),
-            visibility: t.visibility,
+            visibility: t.visibility.label(),
             status: status_name(t.status),
             url: t.url.as_deref(),
             reason: t.reason(),
@@ -160,6 +162,7 @@ mod tests {
     use super::*;
     use crate::provider::{ProviderId, provider};
     use crate::target::parse as parse_target;
+    use crate::tunnel::Visibility;
     use serde_json::{Value, json};
 
     fn tunnel(status: Status) -> Tunnel {
@@ -169,14 +172,16 @@ mod tests {
             project: "/p".into(),
             target: parse_target("5173").unwrap(),
             provider: ProviderId::Cloudflare,
-            visibility: "Public",
+            visibility: Visibility::Public,
             status,
             url: None,
             error: None,
+            fixes: Vec::new(),
             output: vec![],
             run_lines: 0,
-            started_at_ms: 0,
             from_window: true,
+            keep_url: false,
+            devtunnel_id: None,
         }
     }
 

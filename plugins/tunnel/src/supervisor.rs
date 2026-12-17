@@ -1,9 +1,10 @@
 //! Runs tunnels: owns the children, turns their output into state changes.
 
+use crate::failure::{Failure, classify};
 use crate::messages;
-use crate::provider::{ProviderId, Stream, provider};
+use crate::provider::{Launch, ProviderId, Step, Stream, provider};
 use crate::target::Target;
-use crate::tunnel::{Status, Tunnel, URL_TIMEOUT_MS};
+use crate::tunnel::{SETUP_TIMEOUT_MS, Status, Tunnel, URL_TIMEOUT_MS, Visibility};
 use openidea_plugin::Error;
 use openidea_plugin::host::{Chunk, Command};
 use std::collections::HashMap;
@@ -12,6 +13,8 @@ use std::collections::HashMap;
 pub const MAX_RUNNING: usize = 8;
 /// Failed and stopped tunnels kept per project.
 const KEPT_TERMINAL: usize = 20;
+/// The most stdout of one setup step kept for the next step.
+const MAX_SETUP_STDOUT: usize = 64 * 1024;
 
 /// A running program, as far as the supervisor needs it (the host's `Child`, or a fake).
 pub trait TunnelProcess {
@@ -19,15 +22,39 @@ pub trait TunnelProcess {
     fn kill(&mut self);
 }
 
-/// What the caller must tell the user about.
+/// What the caller must tell the user about. Each `id` is a tunnel id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    Live { id: String },
-    Failed { id: String },
+    Live {
+        id: String,
+    },
+    Failed {
+        id: String,
+    },
+    /// The provider created a tunnel (its id is in `devtunnel_id`) the caller must remember.
+    Created {
+        id: String,
+    },
+}
+
+/// What a tunnel shares, and how.
+pub struct NewTunnel {
+    pub project: String,
+    pub target: Target,
+    pub provider: ProviderId,
+    pub visibility: Visibility,
+    pub keep_url: bool,
+    pub from_window: bool,
 }
 
 struct Running {
     process: Box<dyn TunnelProcess>,
+    launch: Box<dyn Launch>,
+    /// The process is a setup step, not the host.
+    setup: bool,
+    step_started_ms: u64,
+    /// The setup step's stdout so far (at most `MAX_SETUP_STDOUT` bytes).
+    setup_stdout: String,
     stdout_partial: String,
     stderr_partial: String,
 }
@@ -53,49 +80,48 @@ impl Supervisor {
         self.children.contains_key(id)
     }
 
-    /// Starts a tunnel through `spawn`, which receives the provider's command.
+    /// Starts a tunnel: `spawn` receives the first command of `launch`.
     pub fn start(
         &mut self,
-        project: &str,
-        target: Target,
-        provider_id: ProviderId,
-        from_window: bool,
+        new: NewTunnel,
+        launch: Box<dyn Launch>,
         now_ms: u64,
         spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
     ) -> Result<String, Error> {
         if self.is_full() {
             return Err(Error::Invalid(messages::TOO_MANY.into()));
         }
-        let provider = provider(provider_id);
-        let process = spawn(&provider.command(&target))?;
+        let running = Running::launch(launch, now_ms, spawn)?;
         self.next_id += 1;
         let id = format!("t{}", self.next_id);
-        self.prune(project);
+        self.prune(&new.project);
         self.tunnels.push(Tunnel {
             id: id.clone(),
-            name: target.label(),
-            project: project.to_string(),
-            target,
-            provider: provider_id,
-            visibility: provider.visibility(),
+            name: new.target.label(),
+            project: new.project,
+            target: new.target,
+            provider: new.provider,
             status: Status::Starting,
             url: None,
             error: None,
+            fixes: Vec::new(),
             output: Vec::new(),
             run_lines: 0,
-            started_at_ms: now_ms,
-            from_window,
+            from_window: new.from_window,
+            visibility: new.visibility,
+            keep_url: new.keep_url,
+            devtunnel_id: running.launch.remote_id().map(String::from),
         });
-        self.children
-            .insert(id.clone(), Running { process, stdout_partial: String::new(), stderr_partial: String::new() });
+        self.children.insert(id.clone(), running);
         Ok(id)
     }
 
-    /// Starts a stopped or failed tunnel again in place: same id, position and name.
-    /// When the spawn fails nothing changes.
+    /// Starts a stopped or failed tunnel again in place (same id, position and name)
+    /// through a fresh `launch`. When the spawn fails nothing changes.
     pub fn retry(
         &mut self,
         id: &str,
+        launch: Box<dyn Launch>,
         now_ms: u64,
         spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
     ) -> Result<String, Error> {
@@ -106,25 +132,38 @@ impl Supervisor {
         if self.is_full() {
             return Err(Error::Invalid(messages::TOO_MANY.into()));
         }
-        let process = spawn(&provider(tunnel.provider).command(&tunnel.target))?;
+        let running = Running::launch(launch, now_ms, spawn)?;
         if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
-            tunnel.restart(now_ms);
+            tunnel.restart();
+            tunnel.devtunnel_id = running.launch.remote_id().map(String::from);
         }
-        self.children
-            .insert(id.to_string(), Running { process, stdout_partial: String::new(), stderr_partial: String::new() });
+        self.children.insert(id.to_string(), running);
         Ok(id.to_string())
     }
 
-    /// Reads the output of one tunnel's child and moves the tunnel along.
-    pub fn tick_tunnel(&mut self, id: &str, now_ms: u64) -> Vec<Change> {
-        self.tick_one(id, now_ms)
+    /// Reads the output of one tunnel's child and moves the tunnel along; `spawn` starts
+    /// its next step when a setup step finished.
+    pub fn tick_tunnel(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
+    ) -> Vec<Change> {
+        let Some(mut running) = self.children.remove(id) else { return Vec::new() };
+        let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) else { return Vec::new() };
+        let mut changes = Vec::new();
+        if running.tick(tunnel, now_ms, spawn, &mut changes) {
+            self.children.insert(id.to_string(), running);
+        }
+        changes
     }
 
-    /// Ticks every running tunnel of a project.
+    /// Ticks every running tunnel of a project (one-step launches only).
     #[cfg(test)]
     fn tick(&mut self, project: &str, now_ms: u64) -> Vec<Change> {
         let ids = self.running_ids(project);
-        ids.iter().flat_map(|id| self.tick_one(id, now_ms)).collect()
+        let no_spawn = |_: &Command| -> Result<Box<dyn TunnelProcess>, Error> { panic!("unexpected spawn") };
+        ids.iter().flat_map(|id| self.tick_tunnel(id, now_ms, no_spawn)).collect()
     }
 
     pub fn stop(&mut self, id: &str) -> bool {
@@ -185,50 +224,115 @@ impl Supervisor {
             !drop
         });
     }
+}
 
-    fn tick_one(&mut self, id: &str, now_ms: u64) -> Vec<Change> {
-        let Some(mut running) = self.children.remove(id) else { return Vec::new() };
-        let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) else { return Vec::new() };
-        let mut changes = Vec::new();
-        let ended = match running.process.poll() {
-            Ok(chunk) => {
-                if running.ingest(tunnel, &chunk) {
-                    changes.push(Change::Live { id: id.to_string() });
-                }
-                chunk.status.map(|code| tunnel.on_exit(code))
-            }
-            Err(error) => Some(tunnel.on_poll_error(&error.to_string())),
-        };
-        match ended {
-            Some(failed) => changes.extend(failed.then(|| Change::Failed { id: id.to_string() })),
-            None if timed_out(tunnel, now_ms) => {
-                running.process.kill();
-                changes.extend(tunnel.on_timeout().then(|| Change::Failed { id: id.to_string() }));
-            }
-            None => {
-                self.children.insert(id.to_string(), running);
-            }
-        }
-        changes
+/// Whether a step is setup, and its command.
+fn split(step: Step) -> (bool, Command) {
+    match step {
+        Step::Setup(command) => (true, command),
+        Step::Host(command) => (false, command),
     }
 }
 
-fn timed_out(tunnel: &Tunnel, now_ms: u64) -> bool {
-    tunnel.status == Status::Starting && now_ms.saturating_sub(tunnel.started_at_ms) >= URL_TIMEOUT_MS
-}
-
 impl Running {
+    /// Spawns the first step of `launch`.
+    fn launch(
+        mut launch: Box<dyn Launch>,
+        now_ms: u64,
+        spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
+    ) -> Result<Self, Error> {
+        let (setup, command) = split(launch.next(None).map_err(Error::Invalid)?);
+        let process = spawn(&command)?;
+        Ok(Self {
+            process,
+            launch,
+            setup,
+            step_started_ms: now_ms,
+            setup_stdout: String::new(),
+            stdout_partial: String::new(),
+            stderr_partial: String::new(),
+        })
+    }
+
+    /// Polls the child and moves the tunnel along; whether a child still runs.
+    fn tick(
+        &mut self,
+        tunnel: &mut Tunnel,
+        now_ms: u64,
+        spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
+        changes: &mut Vec<Change>,
+    ) -> bool {
+        let ended = match self.process.poll() {
+            Ok(chunk) => {
+                if self.ingest(tunnel, &chunk) {
+                    changes.push(Change::Live { id: tunnel.id.clone() });
+                }
+                match chunk.status {
+                    Some(0) if self.setup => self.next_step(tunnel, now_ms, spawn, changes),
+                    Some(code) => Some(tunnel.on_exit(code)),
+                    None => self.overdue(tunnel, now_ms),
+                }
+            }
+            Err(error) => Some(tunnel.on_poll_error(&error.to_string())),
+        };
+        if ended == Some(true) {
+            changes.push(Change::Failed { id: tunnel.id.clone() });
+        }
+        ended.is_none()
+    }
+
+    /// After a setup step exited 0: spawns the next step. `Some(failed)` when it could not.
+    fn next_step(
+        &mut self,
+        tunnel: &mut Tunnel,
+        now_ms: u64,
+        spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
+        changes: &mut Vec<Change>,
+    ) -> Option<bool> {
+        let program = provider(tunnel.provider).program();
+        let stdout = std::mem::take(&mut self.setup_stdout);
+        let next = self.launch.next(Some(&stdout)).map_err(|reason| Failure::new(reason, &[])).and_then(|step| {
+            let (setup, command) = split(step);
+            self.process = spawn(&command).map_err(|error| classify(&error, program))?;
+            (self.setup, self.step_started_ms) = (setup, now_ms);
+            Ok(())
+        });
+        if tunnel.devtunnel_id.is_none()
+            && let Some(remote) = self.launch.remote_id()
+        {
+            tunnel.devtunnel_id = Some(remote.to_string());
+            changes.push(Change::Created { id: tunnel.id.clone() });
+        }
+        next.err().map(|failure| tunnel.on_step_error(failure))
+    }
+
+    /// Kills a step past its deadline: `Some(failed)` when it did.
+    fn overdue(&mut self, tunnel: &mut Tunnel, now_ms: u64) -> Option<bool> {
+        let elapsed = now_ms.saturating_sub(self.step_started_ms);
+        let failed = match self.setup {
+            true => (elapsed >= SETUP_TIMEOUT_MS).then(|| tunnel.on_setup_timeout()),
+            false => (tunnel.status == Status::Starting && elapsed >= URL_TIMEOUT_MS).then(|| tunnel.on_timeout()),
+        }?;
+        self.process.kill();
+        Some(failed)
+    }
+
     /// Records the chunk's lines in the tunnel; whether one of them made it live.
+    /// Only the host step's output can carry the URL.
     fn ingest(&mut self, tunnel: &mut Tunnel, chunk: &Chunk) -> bool {
+        if self.setup {
+            push_capped(&mut self.setup_stdout, &chunk.stdout, MAX_SETUP_STDOUT);
+        }
         let exited = chunk.status.is_some();
         let stdout = take_lines(&mut self.stdout_partial, &chunk.stdout, exited);
         let stderr = take_lines(&mut self.stderr_partial, &chunk.stderr, exited);
         let provider = provider(tunnel.provider);
+        let url_stream = (!self.setup).then(|| provider.url_stream());
         let mut live = false;
         for (stream, lines) in [(Stream::Stdout, stdout), (Stream::Stderr, stderr)] {
             for line in lines {
                 tunnel.push_output(&line);
-                if stream == provider.url_stream() {
+                if Some(stream) == url_stream {
                     let url = provider.parse_url(&line);
                     live |= url.is_some_and(|url| tunnel.on_url(&url));
                 }
@@ -236,6 +340,15 @@ impl Running {
         }
         live
     }
+}
+
+/// Appends as much of `s` to `buf` as fits in `cap` bytes, on a char boundary.
+fn push_capped(buf: &mut String, s: &str, cap: usize) {
+    let mut end = cap.saturating_sub(buf.len()).min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    buf.push_str(&s[..end]);
 }
 
 /// An unfinished line longer than this comes out as a line anyway.
@@ -261,6 +374,8 @@ fn take_lines(partial: &mut String, new: &str, flush: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloudflare::Cloudflare;
+    use crate::devtunnel::{Existing, Setup};
     use crate::target::parse;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
@@ -302,10 +417,22 @@ mod tests {
         (Box::new(process), Handles { killed, polls })
     }
 
+    fn new_tunnel(project: &str, target: &str, provider: ProviderId, visibility: Visibility) -> NewTunnel {
+        let target = parse(target).unwrap();
+        NewTunnel { project: project.into(), target, provider, visibility, keep_url: false, from_window: true }
+    }
+
+    fn cloudflare(project: &str, target: &str) -> NewTunnel {
+        new_tunnel(project, target, ProviderId::Cloudflare, Visibility::Public)
+    }
+
+    fn cf_launch() -> Box<dyn Launch> {
+        Cloudflare.launch(&parse("3000").unwrap())
+    }
+
     fn start_in(sup: &mut Supervisor, project: &str, script: Vec<Result<Chunk, Error>>, now: u64) -> (String, Handles) {
         let (process, handles) = fake(script);
-        let id =
-            sup.start(project, parse("3000").unwrap(), ProviderId::Cloudflare, true, now, |_| Ok(process)).unwrap();
+        let id = sup.start(cloudflare(project, "3000"), cf_launch(), now, |_| Ok(process)).unwrap();
         (id, handles)
     }
 
@@ -326,7 +453,11 @@ mod tests {
         let (b, _) = start_in(&mut sup, "/p", vec![], 6);
         assert_eq!((a.as_str(), b.as_str()), ("t1", "t2"));
         let t = sup.tunnel("t1").unwrap();
-        assert_eq!((t.status, t.started_at_ms, t.project.as_str()), (Status::Starting, 5, "/p"));
+        assert_eq!(
+            (t.status, t.project.as_str(), t.visibility, t.keep_url),
+            (Status::Starting, "/p", Visibility::Public, false)
+        );
+        assert_eq!((t.devtunnel_id.as_deref(), sup.children["t1"].step_started_ms), (None, 5));
         assert_eq!(sup.running_count(), 2);
         assert!(!sup.running_ids("/p").is_empty());
         assert!(sup.running_ids("/other").is_empty());
@@ -337,7 +468,7 @@ mod tests {
         let mut sup = Supervisor::default();
         let seen = RefCell::new(None);
         let (process, _) = fake(vec![]);
-        sup.start("/p", parse("5173").unwrap(), ProviderId::Cloudflare, true, 0, |command| {
+        sup.start(cloudflare("/p", "5173"), Cloudflare.launch(&parse("5173").unwrap()), 0, |command| {
             *seen.borrow_mut() = Some(command.clone());
             Ok(process)
         })
@@ -350,9 +481,8 @@ mod tests {
     #[test]
     fn spawn_error_records_nothing() {
         let mut sup = Supervisor::default();
-        let result = sup.start("/p", parse("3000").unwrap(), ProviderId::Cloudflare, true, 0, |_| {
-            Err(Error::Denied("process:cloudflared".into()))
-        });
+        let result =
+            sup.start(cloudflare("/p", "3000"), cf_launch(), 0, |_| Err(Error::Denied("process:cloudflared".into())));
         assert_eq!(result, Err(Error::Denied("process:cloudflared".into())));
         assert_eq!(sup.tunnels_of("/p").count(), 0);
         let (id, _) = start_in(&mut sup, "/p", vec![], 0);
@@ -366,7 +496,7 @@ mod tests {
             start_in(&mut sup, "/p", vec![], 0);
         }
         let spawned = Cell::new(false);
-        let result = sup.start("/q", parse("3000").unwrap(), ProviderId::Cloudflare, true, 0, |_| {
+        let result = sup.start(cloudflare("/q", "3000"), cf_launch(), 0, |_| {
             spawned.set(true);
             Ok(fake(vec![]).0)
         });
@@ -505,11 +635,11 @@ mod tests {
         let mut sup = Supervisor::default();
         let (a, ha) = start_in(&mut sup, "/p", vec![chunk("", "", Some(1))], 0);
         let (b, hb) = start_in(&mut sup, "/p", vec![chunk("", "", Some(1))], 0);
-        assert_eq!(sup.tick_tunnel(&a, 1), vec![Change::Failed { id: a.clone() }]);
+        assert_eq!(sup.tick_tunnel(&a, 1, |_| unreachable!()), vec![Change::Failed { id: a.clone() }]);
         assert_eq!((ha.polls.get(), hb.polls.get()), (1, 0));
         assert!(!sup.is_running(&a));
         assert!(sup.is_running(&b));
-        assert_eq!(sup.tick_tunnel("nope", 1), vec![]);
+        assert_eq!(sup.tick_tunnel("nope", 1, |_| unreachable!()), vec![]);
         assert_eq!(sup.all_running_ids(), [b]);
     }
 
@@ -555,15 +685,16 @@ mod tests {
         let mut sup = Supervisor::default();
         let (first, _) = start_in(&mut sup, "/p", vec![chunk("", "boom\n", Some(1))], 0);
         let (second, _) = start_in(&mut sup, "/p", vec![], 0);
-        sup.tick_tunnel(&first, 1);
+        sup.tick_tunnel(&first, 1, |_| panic!("unexpected spawn"));
         sup.tunnels.iter_mut().find(|t| t.id == first).unwrap().name = "api".into();
         let (process, _) = fake(vec![]);
-        assert_eq!(sup.retry(&first, 9, |_| Ok(process)), Ok(first.clone()));
+        assert_eq!(sup.retry(&first, cf_launch(), 9, |_| Ok(process)), Ok(first.clone()));
         let ids: Vec<_> = sup.tunnels_of("/p").map(|t| t.id.as_str()).collect();
         assert_eq!(ids, [first.as_str(), second.as_str()]);
         let t = sup.tunnel(&first).unwrap();
-        assert_eq!((t.status, t.started_at_ms, t.target.port, t.name.as_str()), (Status::Starting, 9, 3000, "api"));
+        assert_eq!((t.status, t.target.port, t.name.as_str()), (Status::Starting, 3000, "api"));
         assert_eq!((t.url.clone(), t.error.clone(), t.output.clone()), (None, None, vec!["boom".to_string()]));
+        assert_eq!(sup.children[&first].step_started_ms, 9);
         assert!(sup.is_running(&first));
         assert_eq!(sup.running_count(), 2);
     }
@@ -572,7 +703,7 @@ mod tests {
     fn retry_failure_changes_nothing() {
         let (mut sup, id, _) = start_one(vec![]);
         sup.stop(&id);
-        let result = sup.retry(&id, 1, |_| Err(Error::Failed("no".into())));
+        let result = sup.retry(&id, cf_launch(), 1, |_| Err(Error::Failed("no".into())));
         assert_eq!(result, Err(Error::Failed("no".into())));
         assert_eq!(status(&sup, &id), Status::Stopped);
         assert!(!sup.is_running(&id));
@@ -586,15 +717,16 @@ mod tests {
         for _ in 0..MAX_RUNNING {
             start_in(&mut sup, "/q", vec![], 0);
         }
-        let result = sup.retry(&id, 1, |_| panic!("must not spawn"));
+        let result = sup.retry(&id, cf_launch(), 1, |_| panic!("must not spawn"));
         assert_eq!(result, Err(Error::Invalid(messages::TOO_MANY.into())));
     }
 
     #[test]
     fn retry_refuses_unknown_and_active_tunnels() {
         let (mut sup, id, _) = start_one(vec![]);
-        assert_eq!(sup.retry("nope", 0, |_| Ok(fake(vec![]).0)), Err(Error::NotFound("nope".into())));
-        assert_eq!(sup.retry(&id, 0, |_| Ok(fake(vec![]).0)), Err(Error::Invalid(messages::NOT_RETRYABLE.into())));
+        assert_eq!(sup.retry("nope", cf_launch(), 0, |_| Ok(fake(vec![]).0)), Err(Error::NotFound("nope".into())));
+        let active = sup.retry(&id, cf_launch(), 0, |_| Ok(fake(vec![]).0));
+        assert_eq!(active, Err(Error::Invalid(messages::NOT_RETRYABLE.into())));
     }
 
     #[test]
@@ -623,7 +755,7 @@ mod tests {
         let (stopped, _) = start_in(&mut sup, "/p", vec![], 0);
         start_in(&mut sup, "/p", vec![], 0);
         start_in(&mut sup, "/q", vec![], 0);
-        sup.tick_tunnel(&live, 1);
+        sup.tick_tunnel(&live, 1, |_| panic!("unexpected spawn"));
         sup.stop(&stopped);
         assert_eq!(sup.live_count("/p"), 1);
         assert_eq!(sup.live_count("/q"), 0);
@@ -635,7 +767,7 @@ mod tests {
     fn new_tunnels_get_name_and_visibility() {
         let (sup, id, _) = start_one(vec![]);
         let t = sup.tunnel(&id).unwrap();
-        assert_eq!((t.name.as_str(), t.visibility), ("localhost:3000", "Public"));
+        assert_eq!((t.name.as_str(), t.visibility), ("localhost:3000", Visibility::Public));
     }
 
     #[test]
@@ -656,6 +788,221 @@ mod tests {
         assert_eq!(sup.tunnels_of("/p").filter(|t| t.status == Status::Stopped).count(), KEPT_TERMINAL);
         assert_eq!(status(&sup, &live), Status::Starting);
         assert_eq!(status(&sup, &keep), Status::Stopped);
+    }
+
+    // Multi-step launches, driven by the real Dev Tunnels setup.
+
+    const CREATE: &str = include_str!("../tests/fixtures/devtunnel-create.json");
+    const DT_URL_LINE: &str =
+        "Connect via browser: https://abcd1234.euw.devtunnels.ms:5173, https://abcd1234-5173.euw.devtunnels.ms";
+    const DT_URL: &str = "https://abcd1234-5173.euw.devtunnels.ms";
+
+    /// Hands out scripted children in order and records the commands it was given.
+    #[derive(Default)]
+    struct Spawner {
+        children: RefCell<VecDeque<(Box<dyn TunnelProcess>, Handles)>>,
+        handles: RefCell<Vec<Handles>>,
+        commands: RefCell<Vec<String>>,
+        error: RefCell<Option<Error>>,
+    }
+
+    impl Spawner {
+        fn new(scripts: Vec<Vec<Result<Chunk, Error>>>) -> Self {
+            let spawner = Self::default();
+            spawner.children.borrow_mut().extend(scripts.into_iter().map(fake));
+            spawner
+        }
+
+        fn spawn(&self, command: &Command) -> Result<Box<dyn TunnelProcess>, Error> {
+            assert_eq!(command.program, "devtunnel");
+            self.commands.borrow_mut().push(command.args.join(" "));
+            if let Some(error) = self.error.borrow_mut().take() {
+                return Err(error);
+            }
+            let (process, handles) = self.children.borrow_mut().pop_front().expect("a scripted child");
+            self.handles.borrow_mut().push(handles);
+            Ok(process)
+        }
+
+        fn commands(&self) -> Vec<String> {
+            self.commands.borrow().clone()
+        }
+
+        fn killed(&self, step: usize) -> bool {
+            self.handles.borrow()[step].killed.get()
+        }
+    }
+
+    fn start_devtunnel(
+        sup: &mut Supervisor,
+        visibility: Visibility,
+        existing: Option<Existing>,
+        sp: &Spawner,
+    ) -> String {
+        let new = new_tunnel("/p", "5173", ProviderId::DevTunnels, visibility);
+        let launch = Box::new(Setup::new(new.target.clone(), visibility, existing));
+        sup.start(new, launch, 0, |c| sp.spawn(c)).unwrap()
+    }
+
+    fn tick_dt(sup: &mut Supervisor, id: &str, now: u64, sp: &Spawner) -> Vec<Change> {
+        sup.tick_tunnel(id, now, |c| sp.spawn(c))
+    }
+
+    fn created(id: &str) -> Change {
+        Change::Created { id: id.into() }
+    }
+
+    #[test]
+    fn three_steps_go_live_and_report_the_created_tunnel_once() {
+        let (head, tail) = CREATE.split_at(CREATE.len() / 2);
+        let sp = Spawner::new(vec![
+            vec![chunk(head, "", None), chunk(tail, "", Some(0))],
+            vec![chunk("Port 5173 added.\n", "", Some(0))],
+            vec![chunk("Hosting port: 5173\n", "", None), chunk(&format!("{DT_URL_LINE}\n"), "", None)],
+        ]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        assert_eq!(sup.tunnel(&id).unwrap().devtunnel_id, None);
+        assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![]);
+        assert_eq!(tick_dt(&mut sup, &id, 2, &sp), vec![created(&id)]);
+        assert_eq!(sup.tunnel(&id).unwrap().devtunnel_id.as_deref(), Some("abcd1234.euw"));
+        assert_eq!(tick_dt(&mut sup, &id, 3, &sp), vec![]);
+        assert_eq!(tick_dt(&mut sup, &id, 4, &sp), vec![]);
+        assert_eq!(tick_dt(&mut sup, &id, 5, &sp), vec![Change::Live { id: id.clone() }]);
+        assert_eq!(
+            sp.commands(),
+            [
+                "create --json --nologo",
+                "port create abcd1234.euw -p 5173 --protocol http --nologo",
+                "host abcd1234.euw --nologo"
+            ]
+        );
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!((t.status, t.url.as_deref()), (Status::Live, Some(DT_URL)));
+        assert!(t.output.iter().any(|l| l == "Port 5173 added."));
+        assert_eq!(sup.running_count(), 1);
+    }
+
+    #[test]
+    fn existing_tunnel_is_known_from_the_start_and_not_reported_as_created() {
+        let sp = Spawner::new(vec![vec![chunk(&format!("{DT_URL_LINE}\n"), "", None)]]);
+        let mut sup = Supervisor::default();
+        let existing = Some(Existing { id: "abcd1234.euw".into(), visibility: Some(Visibility::Private) });
+        let id = start_devtunnel(&mut sup, Visibility::Private, existing, &sp);
+        assert_eq!(sup.tunnel(&id).unwrap().devtunnel_id.as_deref(), Some("abcd1234.euw"));
+        assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![Change::Live { id }]);
+        assert_eq!(sp.commands(), ["host abcd1234.euw --nologo"]);
+    }
+
+    #[test]
+    fn setup_step_failing_fails_the_tunnel() {
+        let sp = Spawner::new(vec![vec![chunk("", "Login token expired.\n", Some(1))]]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![Change::Failed { id: id.clone() }]);
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!(t.error.as_deref(), Some("devtunnel exited with code 1: Login token expired."));
+        assert_eq!((sp.commands().len(), sup.running_count()), (1, 0));
+    }
+
+    #[test]
+    fn setup_step_running_too_long_is_killed() {
+        let sp = Spawner::new(vec![vec![]]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        assert_eq!(tick_dt(&mut sup, &id, SETUP_TIMEOUT_MS - 1, &sp), vec![]);
+        assert!(!sp.killed(0));
+        assert_eq!(tick_dt(&mut sup, &id, SETUP_TIMEOUT_MS, &sp), vec![Change::Failed { id: id.clone() }]);
+        assert!(sp.killed(0));
+        let error = sup.tunnel(&id).unwrap().error.clone();
+        assert_eq!(error.as_deref(), Some("devtunnel did not finish setting up the tunnel within 30 seconds."));
+        assert_eq!(sup.running_count(), 0);
+    }
+
+    #[test]
+    fn url_timeout_counts_from_the_host_step() {
+        let sp = Spawner::new(vec![
+            vec![chunk(CREATE, "", Some(0))],
+            vec![chunk("", "", None), chunk("", "", Some(0))],
+            vec![],
+        ]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        tick_dt(&mut sup, &id, 20_000, &sp);
+        tick_dt(&mut sup, &id, 25_000, &sp);
+        tick_dt(&mut sup, &id, 40_000, &sp);
+        assert_eq!(sp.commands().len(), 3);
+        assert_eq!(tick_dt(&mut sup, &id, 40_000 + URL_TIMEOUT_MS - 1, &sp), vec![]);
+        assert_eq!(tick_dt(&mut sup, &id, 40_000 + URL_TIMEOUT_MS, &sp), vec![Change::Failed { id: id.clone() }]);
+        assert!(sp.killed(2));
+        let error = sup.tunnel(&id).unwrap().error.clone();
+        assert_eq!(error.as_deref(), Some("devtunnel printed no URL within 30 seconds."));
+    }
+
+    #[test]
+    fn spawn_failure_mid_sequence_fails_after_reporting_the_created_tunnel() {
+        let sp = Spawner::new(vec![vec![chunk(CREATE, "", Some(0))]]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        *sp.error.borrow_mut() = Some(Error::Denied("process:devtunnel".into()));
+        assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![created(&id), Change::Failed { id: id.clone() }]);
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!(t.error, Some(messages::not_allowed("devtunnel")));
+        assert_eq!(t.fixes, [crate::failure::Fix::OpenPermissions]);
+        assert_eq!(t.devtunnel_id.as_deref(), Some("abcd1234.euw"));
+        assert_eq!((sp.commands().len(), sup.running_count()), (2, 0));
+    }
+
+    #[test]
+    fn launch_error_fails_the_tunnel() {
+        let sp = Spawner::new(vec![vec![chunk("{}", "", Some(0))]]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![Change::Failed { id: id.clone() }]);
+        assert_eq!(sup.tunnel(&id).unwrap().error.as_deref(), Some(messages::NO_TUNNEL_ID));
+        assert_eq!((sp.commands().len(), sup.running_count()), (1, 0));
+    }
+
+    #[test]
+    fn url_in_setup_output_is_ignored() {
+        let stdout = format!("{DT_URL_LINE}\n{CREATE}");
+        let sp = Spawner::new(vec![vec![chunk(&stdout, "", None), chunk("", "", Some(0))], vec![]]);
+        let mut sup = Supervisor::default();
+        let id = start_devtunnel(&mut sup, Visibility::Private, None, &sp);
+        assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![]);
+        assert_eq!(tick_dt(&mut sup, &id, 2, &sp), vec![created(&id)]);
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!((t.status, t.url.as_deref()), (Status::Starting, None));
+        assert_eq!(t.output[0], DT_URL_LINE);
+    }
+
+    #[test]
+    fn retry_keeps_the_visibility_and_takes_a_fresh_launch() {
+        let sp = Spawner::new(vec![vec![chunk("", "", Some(1))], vec![]]);
+        let mut sup = Supervisor::default();
+        let new = NewTunnel { keep_url: true, ..new_tunnel("/p", "5173", ProviderId::DevTunnels, Visibility::Tenant) };
+        let launch = Box::new(Setup::new(new.target.clone(), Visibility::Tenant, None));
+        let id = sup.start(new, launch, 0, |c| sp.spawn(c)).unwrap();
+        tick_dt(&mut sup, &id, 1, &sp);
+        let existing = Some(Existing { id: "x.euw".into(), visibility: Some(Visibility::Tenant) });
+        let launch = Box::new(Setup::new(parse("5173").unwrap(), Visibility::Tenant, existing));
+        let new_id = sup.retry(&id, launch, 2, |c| sp.spawn(c)).unwrap();
+        let t = sup.tunnel(&new_id).unwrap();
+        assert_eq!((t.visibility, t.keep_url, t.devtunnel_id.as_deref()), (Visibility::Tenant, true, Some("x.euw")));
+        assert_eq!(sp.commands().last().map(String::as_str), Some("host x.euw --nologo"));
+    }
+
+    #[test]
+    fn push_capped_stops_at_the_cap_on_a_char_boundary() {
+        let mut buf = String::from("ab");
+        push_capped(&mut buf, "cdé", 4);
+        assert_eq!(buf, "abcd");
+        let mut buf = String::from("ab");
+        push_capped(&mut buf, "éf", 3);
+        assert_eq!(buf, "ab");
+        push_capped(&mut buf, "x", 3);
+        push_capped(&mut buf, "y", 3);
+        assert_eq!(buf, "abx");
     }
 
     #[test]
