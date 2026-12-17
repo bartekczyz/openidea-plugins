@@ -3,7 +3,7 @@
 use crate::messages::{DEVTUNNEL_PUBLIC_NOTE, DEVTUNNELS_NOTE, NO_TUNNEL_ID, PRIVATE_LINK_NOTE, TENANT_LINK_NOTE};
 use crate::provider::{Launch, Provider, ProviderId, Step, Stream};
 use crate::target::Target;
-use crate::tunnel::Visibility;
+use crate::tunnel::{Visibility, strip_ansi};
 use openidea_plugin::host::Command;
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -60,25 +60,10 @@ impl Provider for DevTunnels {
     fn local_only(&self) -> bool {
         true
     }
-}
 
-/// `s` without ANSI CSI sequences (`ESC [ params final`).
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for f in chars.by_ref() {
-                if ('\u{40}'..='\u{7e}').contains(&f) {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
+    fn keeps_url(&self) -> bool {
+        true
     }
-    out
 }
 
 /// `<label>-<port>.<cluster>.devtunnels.ms` at the start of `s`, as an https URL.
@@ -380,13 +365,6 @@ mod tests {
     fn finds_a_later_url_on_the_line() {
         let line = "see https://example.com then https://x1-80.euw.devtunnels.ms,";
         assert_eq!(url(line).as_deref(), Some("https://x1-80.euw.devtunnels.ms"));
-    }
-
-    #[test]
-    fn strips_ansi() {
-        assert_eq!(strip_ansi("\x1b[1;32mok\x1b[0m"), "ok");
-        assert_eq!(strip_ansi("plain"), "plain");
-        assert_eq!(strip_ansi("a\x1b[K\x1b[2Jb"), "ab");
     }
 
     #[test]

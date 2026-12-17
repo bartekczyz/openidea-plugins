@@ -1,5 +1,6 @@
 //! Runs tunnels: owns the children, turns their output into state changes.
 
+use crate::edit::{self, Edit};
 use crate::failure::{Failure, classify};
 use crate::messages;
 use crate::provider::{Launch, ProviderId, Step, Stream, provider};
@@ -111,6 +112,8 @@ impl Supervisor {
             visibility: new.visibility,
             keep_url: new.keep_url,
             devtunnel_id: running.launch.remote_id().map(String::from),
+            output_seq: 0,
+            auto_start: false,
         });
         self.children.insert(id.clone(), running);
         Ok(id)
@@ -139,6 +142,33 @@ impl Supervisor {
         }
         self.children.insert(id.to_string(), running);
         Ok(id.to_string())
+    }
+
+    /// Applies an edit to a tunnel; whether it must restart to apply it. A tunnel that is
+    /// gone is left alone.
+    pub fn edit(&mut self, id: &str, edit: &Edit) -> Result<bool, String> {
+        match self.tunnels.iter_mut().find(|t| t.id == id) {
+            Some(tunnel) => edit::apply(tunnel, edit),
+            None => Ok(false),
+        }
+    }
+
+    /// Starts a tunnel the caller just stopped again in place (same id and output) through
+    /// a fresh `launch` with the settings it has now. When that fails the tunnel ends failed
+    /// with `failure(error)`.
+    pub fn restart(
+        &mut self,
+        id: &str,
+        launch: Box<dyn Launch>,
+        now_ms: u64,
+        spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
+        failure: impl FnOnce(&Error) -> Failure,
+    ) -> Result<String, Error> {
+        let restarted = self.retry(id, launch, now_ms, spawn);
+        if let (Err(error), Some(tunnel)) = (&restarted, self.tunnels.iter_mut().find(|t| t.id == id)) {
+            tunnel.fail_to_start(failure(error));
+        }
+        restarted
     }
 
     /// Reads the output of one tunnel's child and moves the tunnel along; `spawn` starts
@@ -376,6 +406,7 @@ mod tests {
     use super::*;
     use crate::cloudflare::Cloudflare;
     use crate::devtunnel::{Existing, Setup};
+    use crate::failure::Fix;
     use crate::target::parse;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
@@ -719,6 +750,57 @@ mod tests {
         }
         let result = sup.retry(&id, cf_launch(), 1, |_| panic!("must not spawn"));
         assert_eq!(result, Err(Error::Invalid(messages::TOO_MANY.into())));
+    }
+
+    #[test]
+    fn restart_starts_the_new_target_in_place() {
+        let (mut sup, id, old) = start_one(vec![chunk("", &format!("INF |  {URL}  |\n"), None)]);
+        sup.tick("/p", 0);
+        let edit = Edit { target: Some("4000".into()), ..Edit::default() };
+        assert_eq!(sup.edit(&id, &edit), Ok(true));
+        sup.stop(&id);
+        let (process, new) = fake(vec![]);
+        let seen = RefCell::new(Vec::new());
+        let spawn = |c: &Command| {
+            seen.borrow_mut().extend(c.args.clone());
+            Ok(process)
+        };
+        let launch = Cloudflare.launch(&parse("4000").unwrap());
+        assert_eq!(sup.restart(&id, launch, 7, spawn, |e| Failure::new(e.to_string(), &[])), Ok(id.clone()));
+        assert!(old.killed.get() && !new.killed.get());
+        assert_eq!(seen.borrow()[3], "http://localhost:4000");
+        let tunnel = sup.tunnel(&id).unwrap();
+        assert_eq!((tunnel.status, tunnel.url.clone()), (Status::Starting, None));
+        assert_eq!(sup.children[&id].step_started_ms, 7);
+        assert!(sup.is_running(&id));
+    }
+
+    #[test]
+    fn restart_that_cannot_spawn_ends_failed_with_the_reason_and_fixes() {
+        let (mut sup, id, _) = start_one(vec![]);
+        sup.stop(&id);
+        let spawn = |_: &Command| Err(Error::Failed("no such file".into()));
+        let failure = |e: &Error| Failure::new(format!("cannot start: {e}"), &[Fix::Install]);
+        let restarted = sup.restart(&id, cf_launch(), 0, spawn, failure);
+        assert!(restarted.is_err());
+        let tunnel = sup.tunnel(&id).unwrap();
+        assert_eq!(tunnel.status, Status::Failed);
+        assert_eq!(tunnel.reason().as_deref(), Some("cannot start: no such file"));
+        assert_eq!(tunnel.fixes, [Fix::Install]);
+        assert!(!sup.is_running(&id));
+    }
+
+    #[test]
+    fn edit_reports_whether_a_restart_is_needed() {
+        let (mut sup, id, _) = start_one(vec![]);
+        let name = Edit { name: Some("web".into()), ..Edit::default() };
+        assert_eq!(sup.edit(&id, &name), Ok(false));
+        let bad = Edit { target: Some("abc".into()), ..Edit::default() };
+        assert_eq!(sup.edit(&id, &bad), Err(messages::INVALID_TARGET.into()));
+        assert_eq!(sup.edit("t9", &name), Ok(false));
+        sup.stop(&id);
+        let target = Edit { target: Some("4000".into()), ..Edit::default() };
+        assert_eq!(sup.edit(&id, &target), Ok(false), "a stopped tunnel just changes");
     }
 
     #[test]

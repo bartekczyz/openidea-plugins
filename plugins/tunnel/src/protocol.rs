@@ -1,5 +1,6 @@
 //! The JSON messages between the Tunnels window's page and the plugin (pure).
 
+use crate::edit::Edit;
 use crate::failure::{Failure, Fix};
 use crate::ports::ListeningPort;
 use crate::provider::Provider;
@@ -20,14 +21,36 @@ pub(crate) enum FixKind {
 pub(crate) enum Request {
     Snapshot,
     Detect,
-    Add { target: String, provider: String },
-    Start { id: String },
-    Stop { id: String },
+    Add {
+        target: String,
+        provider: String,
+    },
+    Start {
+        id: String,
+    },
+    Stop {
+        id: String,
+    },
     StopAll,
-    Remove { id: String },
-    Copy { id: String },
-    Open { id: String },
-    Fix { provider: String, fix: FixKind },
+    Remove {
+        id: String,
+    },
+    Copy {
+        id: String,
+    },
+    Open {
+        id: String,
+    },
+    Fix {
+        provider: String,
+        fix: FixKind,
+    },
+    /// Edits a tunnel: a field left out stays as it is.
+    Update {
+        id: String,
+        #[serde(flatten)]
+        edit: Edit,
+    },
 }
 
 pub(crate) fn parse(text: &str) -> Option<Request> {
@@ -43,6 +66,10 @@ pub(crate) struct ProviderState {
     pub available: bool,
     pub reason: Option<String>,
     pub fixes: Vec<&'static str>,
+    /// The labels of the visibilities it offers; the first is the default.
+    pub visibilities: Vec<&'static str>,
+    #[serde(rename = "keepsUrl")]
+    pub keeps_url: bool,
 }
 
 impl ProviderState {
@@ -55,6 +82,8 @@ impl ProviderState {
             available: failure.is_none(),
             reason: failure.map(|f| f.message.clone()),
             fixes: failure.map(|f| f.fixes.iter().map(|fix| fix_name(*fix)).collect()).unwrap_or_default(),
+            visibilities: provider.visibilities().iter().map(|v| v.label()).collect(),
+            keeps_url: provider.keeps_url(),
         }
     }
 }
@@ -77,9 +106,14 @@ struct TunnelView<'a> {
     #[serde(rename = "providerName")]
     provider_name: &'static str,
     visibility: &'static str,
+    #[serde(rename = "keepUrl")]
+    keep_url: bool,
+    #[serde(rename = "autoStart")]
+    auto_start: bool,
     status: &'static str,
     url: Option<&'a str>,
     reason: Option<String>,
+    output: &'a [String],
 }
 
 impl<'a> TunnelView<'a> {
@@ -91,9 +125,12 @@ impl<'a> TunnelView<'a> {
             provider: t.provider.as_str(),
             provider_name: crate::provider::provider(t.provider).name(),
             visibility: t.visibility.label(),
+            keep_url: t.keep_url,
+            auto_start: t.auto_start,
             status: status_name(t.status),
             url: t.url.as_deref(),
             reason: t.reason(),
+            output: &t.output,
         }
     }
 }
@@ -155,6 +192,20 @@ pub(crate) fn add_result_json(project: &str, error: Option<&str>) -> String {
     to_json(&AddResult { op: "add-result", project, error })
 }
 
+#[derive(Serialize)]
+struct UpdateResult<'a> {
+    op: &'static str,
+    project: &'a str,
+    id: &'a str,
+    error: Option<&'a str>,
+    notice: Option<&'a str>,
+}
+
+/// The reply to `update`: `error` is why nothing changed, `notice` a message to show.
+pub(crate) fn update_result_json(project: &str, id: &str, error: Option<&str>, notice: Option<&str>) -> String {
+    to_json(&UpdateResult { op: "update-result", project, id, error, notice })
+}
+
 fn to_json(value: &impl Serialize) -> String {
     // Plain structs of strings and bools always serialize.
     serde_json::to_string(value).unwrap_or_default()
@@ -182,6 +233,8 @@ mod tests {
             fixes: Vec::new(),
             output: vec![],
             run_lines: 0,
+            output_seq: 0,
+            auto_start: false,
             from_window: true,
             keep_url: false,
             devtunnel_id: None,
@@ -215,6 +268,21 @@ mod tests {
                 r#"{"op":"fix","provider":"cloudflare","fix":"install"}"#,
                 Request::Fix { provider: id("cloudflare"), fix: FixKind::Install },
             ),
+            (r#"{"op":"update","id":"t1"}"#, Request::Update { id: id("t1"), edit: Edit::default() }),
+            (
+                r#"{"op":"update","id":"t1","name":"web","target":"4000","provider":"cloudflare","visibility":"Public","keepUrl":true,"autoStart":false}"#,
+                Request::Update {
+                    id: id("t1"),
+                    edit: Edit {
+                        name: Some(id("web")),
+                        target: Some(id("4000")),
+                        provider: Some(id("cloudflare")),
+                        visibility: Some(id("Public")),
+                        keep_url: Some(true),
+                        auto_start: Some(false),
+                    },
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(parse(text), Some(expected), "{text}");
@@ -229,7 +297,6 @@ mod tests {
     #[test]
     fn unknown_ops_and_bad_json_are_ignored() {
         for text in [
-            r#"{"op":"update","id":"t1"}"#,
             r#"{"op":"detected"}"#,
             r#"{"op":"fix","provider":"cloudflare","fix":"reboot"}"#,
             r#"{"id":"t1"}"#,
@@ -253,6 +320,11 @@ mod tests {
             r#"{"op":"stop","id":3}"#,
             r#"{"op":"fix","provider":"cloudflare"}"#,
             r#"{"op":"fix","fix":"install"}"#,
+            r#"{"op":"update"}"#,
+            r#"{"op":"update","id":3}"#,
+            r#"{"op":"update","id":"t1","target":5173}"#,
+            r#"{"op":"update","id":"t1","keepUrl":"yes"}"#,
+            r#"{"op":"update","id":"t1","autoStart":1}"#,
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
@@ -274,6 +346,8 @@ mod tests {
                 "available": true,
                 "reason": null,
                 "fixes": [],
+                "visibilities": ["Public"],
+                "keepsUrl": false,
             })
         );
     }
@@ -311,7 +385,7 @@ mod tests {
             json!({
                 "id": id, "name": "web", "target": "localhost:5173", "provider": "cloudflare",
                 "providerName": "Cloudflare", "visibility": "Public", "status": status,
-                "url": url, "reason": reason,
+                "keepUrl": false, "autoStart": false, "url": url, "reason": reason, "output": [],
             })
         };
         assert_eq!(
@@ -329,6 +403,7 @@ mod tests {
                 "providers": [{
                     "id": "cloudflare", "name": "Cloudflare", "note": "Anyone with this link can open it.",
                     "available": true, "reason": null, "fixes": [],
+                    "visibilities": ["Public"], "keepsUrl": false,
                 }],
                 "lastProvider": "cloudflare",
                 "detected": [{"port": 5173, "process": "node"}],
@@ -349,6 +424,32 @@ mod tests {
     fn project_text_is_escaped() {
         let root = "/p/\"quoted\"\\x";
         assert_eq!(parsed(&state_json(root, true, &[], &[], "cloudflare", &[]))["project"], json!(root));
+    }
+
+    #[test]
+    fn tunnel_view_carries_settings_and_output() {
+        let mut t = tunnel(Status::Live);
+        t.keep_url = true;
+        t.auto_start = true;
+        t.push_output("\x1b[32mINF\x1b[0m up");
+        t.push_output("second");
+        let value = parsed(&state_json("/p", true, &[&t], &[], "cloudflare", &[]));
+        let view = &value["tunnels"][0];
+        assert_eq!(view["keepUrl"], json!(true));
+        assert_eq!(view["autoStart"], json!(true));
+        assert_eq!(view["output"], json!(["INF up", "second"]));
+    }
+
+    #[test]
+    fn update_result_carries_error_and_notice() {
+        assert_eq!(
+            parsed(&update_result_json("/p", "t1", None, Some("Settings changed."))),
+            json!({"op": "update-result", "project": "/p", "id": "t1", "error": null, "notice": "Settings changed."})
+        );
+        assert_eq!(
+            parsed(&update_result_json("/p", "t1", Some("Enter a port"), None)),
+            json!({"op": "update-result", "project": "/p", "id": "t1", "error": "Enter a port", "notice": null})
+        );
     }
 
     #[test]

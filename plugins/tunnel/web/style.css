@@ -205,6 +205,30 @@ a:hover {
   gap: 8px;
 }
 
+/* Layout: table with the details pane on its right; below it when the window is narrow. */
+
+.main {
+  display: flex;
+  flex: 1;
+}
+
+.list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+@media (max-width: 48em) {
+  .main {
+    flex-direction: column;
+  }
+
+  .main:has(> .details:not([hidden])) > .list {
+    flex: none;
+  }
+}
+
 /* Empty state */
 
 .empty {
@@ -274,6 +298,107 @@ a:hover {
 
 .actions button + button {
   margin-left: 4px;
+}
+
+/* Details pane */
+
+.details {
+  display: flex;
+  flex: 0 0 20em;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-left: 1px solid var(--openidea-border);
+}
+
+@media (max-width: 48em) {
+  .details {
+    flex: none;
+    border-top: 1px solid var(--openidea-border);
+    border-left: none;
+  }
+}
+
+.details-title,
+.output-title {
+  margin: 0;
+  color: var(--openidea-fg-muted);
+  font-size: inherit;
+  font-weight: normal;
+}
+
+.output-title {
+  margin-top: 4px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.field input,
+.field select {
+  min-width: 0;
+}
+
+.field select:disabled,
+.check input:disabled {
+  opacity: 0.6;
+}
+
+.details p {
+  margin: 0;
+}
+
+.details .note:empty {
+  display: none;
+}
+
+/* Empty live regions stay rendered (but invisible) so their next text is announced. */
+.details .error:empty,
+.details .notice:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.check input {
+  margin: 0;
+}
+
+.check:has(input:disabled) {
+  color: var(--openidea-fg-muted);
+}
+
+.notice {
+  color: var(--openidea-info);
+}
+
+.details-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.output {
+  max-height: 16em;
+  margin: 0;
+  padding: 4px 6px;
+  overflow: auto;
+  border: 1px solid var(--openidea-border);
+  border-radius: 4px;
+  background: var(--openidea-bg-input);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Status */

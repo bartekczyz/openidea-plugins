@@ -62,6 +62,8 @@ mod tests {
             run_lines: 0,
             keep_url: false,
             devtunnel_id: None,
+            output_seq: 0,
+            auto_start: false,
             from_window: true,
         }
     }

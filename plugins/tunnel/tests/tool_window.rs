@@ -42,6 +42,8 @@ fn snapshot_posts_the_window_state() {
                 "available": true,
                 "reason": null,
                 "fixes": [],
+                "visibilities": ["Public"],
+                "keepsUrl": false,
             }, {
                 "id": "devtunnel",
                 "name": "Dev Tunnels",
@@ -49,6 +51,8 @@ fn snapshot_posts_the_window_state() {
                 "available": true,
                 "reason": null,
                 "fixes": [],
+                "visibilities": ["Private", "Tenant", "Public"],
+                "keepsUrl": true,
             }],
             "lastProvider": "cloudflare",
             "detected": [],
@@ -72,9 +76,12 @@ fn add_starts_a_tunnel_and_replies() {
             "provider": "cloudflare",
             "providerName": "Cloudflare",
             "visibility": "Public",
+            "keepUrl": false,
+            "autoStart": false,
             "status": "starting",
             "url": null,
             "reason": "Waiting for cloudflared...",
+            "output": [],
         })]
     );
     assert_eq!(ide.host.timers().len(), 1);
@@ -214,7 +221,7 @@ fn the_stop_and_show_commands() {
 #[test]
 fn unknown_ops_and_malformed_messages_are_ignored() {
     let mut ide = Ide::new();
-    for text in [r#"{"op":"update","id":"t1"}"#, r#"{"op":"detected"}"#, "not json", r#"{"id":"t1"}"#] {
+    for text in [r#"{"op":"detected"}"#, "not json", r#"{"id":"t1"}"#] {
         assert_eq!(ide.send(text), Ok(()), "{text}");
     }
     assert!(ide.posted().is_empty());
@@ -281,7 +288,9 @@ fn a_poll_refreshes_the_window_only_when_something_changed() {
     let timer = ide.host.timers().into_keys().next().unwrap();
     let before = ide.posted().len();
     ide.fire(&timer);
-    assert_eq!(ide.posted().len(), before, "still starting: nothing to post");
+    assert_eq!(ide.posted().len(), before + 1, "the child's first line is new output");
+    ide.fire(&timer);
+    assert_eq!(ide.posted().len(), before + 1, "still starting, nothing new: nothing to post");
 
     ide.advance(30_000);
     ide.fire(&timer);

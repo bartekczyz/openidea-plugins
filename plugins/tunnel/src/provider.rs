@@ -43,6 +43,10 @@ pub trait Provider {
     fn id(&self) -> ProviderId;
     /// What the window calls it.
     fn name(&self) -> &'static str;
+    /// Whether it can keep the same URL between restarts (and so between runs of a tunnel).
+    fn keeps_url(&self) -> bool {
+        false
+    }
     /// The CLI, as in the `process:<program>` capability.
     fn program(&self) -> &'static str;
     fn install_url(&self) -> &'static str;
@@ -126,6 +130,14 @@ mod tests {
     fn cloudflare_names_and_visibility() {
         let p = provider(ProviderId::Cloudflare);
         assert_eq!((p.name(), p.visibilities()[0].label()), ("Cloudflare", "Public"));
+        assert!(!p.keeps_url());
+    }
+
+    #[test]
+    fn every_provider_offers_a_visibility() {
+        for id in ProviderId::all() {
+            assert!(!provider(*id).visibilities().is_empty(), "{}", id.as_str());
+        }
     }
 
     #[test]
@@ -147,5 +159,6 @@ mod tests {
         assert_eq!(p.program(), "devtunnel");
         assert_eq!(p.visibilities(), [Visibility::Private, Visibility::Tenant, Visibility::Public]);
         assert!(p.local_only());
+        assert!(p.keeps_url());
     }
 }

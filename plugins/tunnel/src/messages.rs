@@ -138,5 +138,11 @@ pub(crate) const FORWARD_PICK_TITLE: &str = "Forward a Port";
 /// The picker item that asks for a port or URL instead.
 pub(crate) const ENTER_TARGET: &str = "Enter a port or URL...";
 
+pub const SETTINGS_CHANGED: &str = "Settings changed. The tunnel restarts to apply them.";
+
+pub(crate) fn visibility_not_offered(provider_name: &str) -> String {
+    format!("{provider_name} does not offer that visibility.")
+}
+
 pub(crate) const UNKNOWN_PROVIDER: &str = "Choose a tunnel provider.";
 pub(crate) const PAGE_VIEW: &str = "The Tunnels window is shown by the plugin's page.";

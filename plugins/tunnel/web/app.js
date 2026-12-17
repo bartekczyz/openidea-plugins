@@ -28,6 +28,34 @@
     rows: byId("rows"),
   };
 
+  /**
+   * The details pane of the selected tunnel. Its controls are static, so focus and typed
+   * text survive re-rendering.
+   */
+  const details = {
+    pane: byId("details"),
+    name: byId("d-name"),
+    target: byId("d-target"),
+    provider: byId("d-provider"),
+    visibility: byId("d-visibility"),
+    note: byId("d-note"),
+    keepUrl: byId("d-keep-url"),
+    autoStart: byId("d-auto-start"),
+    error: byId("d-error"),
+    notice: byId("d-notice"),
+    remove: byId("d-remove"),
+    outputEmpty: byId("d-output-empty"),
+    output: byId("d-output"),
+  };
+
+  /**
+   * The pane's text fields and their inline error lines, by update field.
+   */
+  const TEXT_FIELDS = {
+    name: { input: details.name, error: byId("d-name-error") },
+    target: { input: details.target, error: byId("d-target-error") },
+  };
+
   const STATUS_TEXT = { starting: "Starting", live: "Live", failed: "Failed", stopped: "Stopped" };
 
   /**
@@ -60,6 +88,37 @@
    * Fingerprint of the rendered provider options, to rebuild the select only on change.
    */
   let providersKey = "";
+
+  /**
+   * Id of the tunnel the details pane shows; its per-tunnel state below resets when it changes.
+   */
+  let shownId = null;
+
+  /**
+   * Text fields whose input holds typed text the plugin has not accepted (kept on re-render).
+   */
+  let dirty = { name: false, target: false };
+
+  /**
+   * Text field values the plugin rejected, so blurring does not send them again.
+   */
+  let rejected = { name: null, target: null };
+
+  /**
+   * `update` requests waiting for their `update-result`, oldest first: `{ id, field, value, seq }`
+   * (`seq`: `stateSeq` when it was sent).
+   */
+  let pendingUpdates = [];
+
+  /**
+   * Count of `state` messages applied, to tell whether one came after an update was sent.
+   */
+  let stateSeq = 0;
+
+  /**
+   * Output text last put into the output view; null forces a scroll to the bottom.
+   */
+  let shownOutput = null;
 
   /**
    * Sends a JSON message to the plugin's code.
@@ -146,6 +205,7 @@
         return;
       }
       received = true;
+      stateSeq += 1;
       state = {
         tunnels: Array.isArray(message.tunnels) ? message.tunnels : [],
         providers: Array.isArray(message.providers) ? message.providers : [],
@@ -167,6 +227,8 @@
         els.target.focus();
         els.target.select();
       }
+    } else if (message.op === "update-result") {
+      onUpdateResult(message);
     }
   }
 
@@ -191,6 +253,7 @@
     selectedId = null;
     pendingAdd = false;
     els.error.textContent = "";
+    resetDetails();
   }
 
   /**
@@ -199,12 +262,19 @@
   function render() {
     const active = document.activeElement;
     const focusKey = active && active.dataset ? active.dataset.focusKey : undefined;
+    const inDetails = details.pane.contains(active);
 
     renderToolbar();
     renderProviders();
     renderChips();
     renderTable();
+    renderDetails();
 
+    if (inDetails && details.pane.hidden) {
+      // The shown tunnel is gone (removed): keep focus in the table.
+      (els.rows.querySelector("tr") || els.forwardOpen).focus();
+      return;
+    }
     if (!focusKey) {
       return;
     }
@@ -437,6 +507,251 @@
     for (const row of els.rows.querySelectorAll("tr")) {
       row.setAttribute("aria-selected", String(row.dataset.id === id));
     }
+    renderDetails();
+  }
+
+  /**
+   * The selected tunnel, if it exists.
+   */
+  function selectedTunnel() {
+    return state.tunnels.find((tunnel) => tunnel.id === selectedId) || null;
+  }
+
+  /**
+   * The provider entry of a tunnel, if the plugin listed it.
+   */
+  function providerOf(tunnel) {
+    return state.providers.find((provider) => String(provider.id) === String(tunnel.provider)) || null;
+  }
+
+  /**
+   * Forgets the pane's per-tunnel state: typed text, errors, notice and pending updates.
+   */
+  function resetDetails() {
+    shownId = null;
+    dirty = { name: false, target: false };
+    rejected = { name: null, target: null };
+    pendingUpdates = [];
+    shownOutput = null;
+    for (const field of Object.values(TEXT_FIELDS)) {
+      field.error.textContent = "";
+    }
+    details.error.textContent = "";
+    details.notice.textContent = "";
+  }
+
+  /**
+   * Shows the selected tunnel in the details pane, or hides the pane.
+   */
+  function renderDetails() {
+    const tunnel = selectedTunnel();
+    if (!tunnel) {
+      if (shownId !== null) {
+        resetDetails();
+      }
+      details.pane.hidden = true;
+      return;
+    }
+    if (tunnel.id !== shownId) {
+      resetDetails();
+      shownId = tunnel.id;
+    }
+    details.pane.hidden = false;
+
+    syncText("name", String(tunnel.name));
+    syncText("target", String(tunnel.target));
+
+    const current = String(tunnel.provider);
+    const providers = state.providers
+      .filter((provider) => provider.available || String(provider.id) === current)
+      .map((provider) => [String(provider.id), String(provider.name)]);
+    if (!providers.some(([id]) => id === current)) {
+      providers.push([current, String(tunnel.providerName || current)]);
+    }
+    setOptions(details.provider, providers, current, isPending("provider"));
+
+    const provider = providerOf(tunnel);
+    const visibilities = provider && Array.isArray(provider.visibilities) ? provider.visibilities.map(String) : [];
+    const visibility = String(tunnel.visibility || "");
+    if (visibility && !visibilities.includes(visibility)) {
+      visibilities.push(visibility);
+    }
+    setOptions(
+      details.visibility,
+      visibilities.map((value) => [value, value]),
+      visibility,
+      isPending("visibility"),
+    );
+    details.visibility.disabled = visibilities.length <= 1;
+    details.note.textContent = provider && provider.note ? String(provider.note) : "";
+
+    if (!isPending("keepUrl")) {
+      details.keepUrl.checked = tunnel.keepUrl === true;
+    }
+    details.keepUrl.disabled = !(provider && provider.keepsUrl === true);
+    if (!isPending("autoStart")) {
+      details.autoStart.checked = tunnel.autoStart === true;
+    }
+
+    renderOutput(tunnel);
+  }
+
+  /**
+   * Puts a tunnel's value into a text field unless it holds text the user typed or sent.
+   */
+  function syncText(field, value) {
+    const input = TEXT_FIELDS[field].input;
+    if (dirty[field] || isPending(field)) {
+      return;
+    }
+    if (input.value !== value) {
+      input.value = value;
+    }
+  }
+
+  /**
+   * Fills a select with `[value, label]` options (rebuilt only when they change) and picks
+   * `value`, unless `keep` (a change of it is pending) and the chosen option still exists.
+   */
+  function setOptions(select, options, value, keep) {
+    const chosen = select.value;
+    const key = JSON.stringify(options);
+    if (select.dataset.options !== key) {
+      select.replaceChildren(...options.map(([optionValue, label]) => el("option", { value: optionValue, text: label })));
+      select.dataset.options = key;
+    }
+    if (keep && options.some(([optionValue]) => optionValue === chosen)) {
+      select.value = chosen;
+    } else if (select.value !== value) {
+      select.value = value;
+    }
+  }
+
+  /**
+   * Shows the output lines, staying at the bottom when the view was scrolled there.
+   */
+  function renderOutput(tunnel) {
+    const lines = Array.isArray(tunnel.output) ? tunnel.output.map(String) : [];
+    const text = lines.join("\n");
+    const out = details.output;
+    const atBottom = shownOutput === null || out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
+    details.outputEmpty.hidden = lines.length > 0;
+    out.hidden = lines.length === 0;
+    if (text === shownOutput) {
+      return;
+    }
+    out.textContent = text;
+    shownOutput = text;
+    if (atBottom) {
+      out.scrollTop = out.scrollHeight;
+    }
+  }
+
+  /**
+   * Whether an update of a field of the shown tunnel waits for its result.
+   */
+  function isPending(field) {
+    return pendingUpdates.some((request) => request.id === shownId && request.field === field);
+  }
+
+  /**
+   * Sends an update of one field of the shown tunnel.
+   */
+  function sendUpdate(field, value) {
+    pendingUpdates.push({ id: shownId, field, value, seq: stateSeq });
+    details.error.textContent = "";
+    details.notice.textContent = "";
+    send({ op: "update", id: shownId, [field]: value });
+  }
+
+  /**
+   * Commits a text field (Enter or blur) unless its value is the current or a rejected one.
+   */
+  function commitText(field) {
+    const tunnel = selectedTunnel();
+    if (!tunnel || tunnel.id !== shownId) {
+      return;
+    }
+    const { input, error } = TEXT_FIELDS[field];
+    const value = input.value.trim();
+    if (value === String(tunnel[field])) {
+      dirty[field] = false;
+      rejected[field] = null;
+      error.textContent = "";
+      input.value = value;
+      return;
+    }
+    const waiting = pendingUpdates.some(
+      (request) => request.id === shownId && request.field === field && request.value === value,
+    );
+    if (waiting || value === rejected[field]) {
+      return;
+    }
+    sendUpdate(field, value);
+  }
+
+  /**
+   * Puts the tunnel's value back into a text field (Esc) and drops its error.
+   */
+  function revertText(field) {
+    const tunnel = selectedTunnel();
+    if (!tunnel) {
+      return;
+    }
+    const { input, error } = TEXT_FIELDS[field];
+    dirty[field] = false;
+    rejected[field] = null;
+    error.textContent = "";
+    input.value = String(tunnel[field]);
+    input.select();
+  }
+
+  /**
+   * Sends a changed select or checkbox value; nothing when it is the current one.
+   */
+  function changeField(field, value) {
+    const tunnel = selectedTunnel();
+    if (!tunnel || tunnel.id !== shownId) {
+      return;
+    }
+    const current = typeof value === "boolean" ? tunnel[field] === true : String(tunnel[field]);
+    if (value !== current) {
+      sendUpdate(field, value);
+    }
+  }
+
+  /**
+   * Handles the reply to an `update`: an error stays next to its field, a notice in the pane.
+   */
+  function onUpdateResult(message) {
+    if (message.project !== project) {
+      return;
+    }
+    const index = pendingUpdates.findIndex((request) => request.id === message.id);
+    if (index < 0 || message.id !== shownId) {
+      return;
+    }
+    const [request] = pendingUpdates.splice(index, 1);
+    const error = message.error == null ? null : String(message.error);
+    const text = TEXT_FIELDS[request.field];
+    if (text) {
+      text.error.textContent = error || "";
+      rejected[request.field] = error ? request.value : null;
+      if (!error && text.input.value.trim() === request.value) {
+        dirty[request.field] = false;
+      }
+    } else if (error) {
+      details.error.textContent = error;
+    }
+    if (!error && message.notice != null) {
+      details.notice.textContent = String(message.notice);
+    }
+    // After an error the state is the tunnel's unchanged value; after a success it is
+    // current only when a state came after the request (else the next state shows it, and
+    // rendering now would flash the old value).
+    if (error || stateSeq > request.seq) {
+      renderDetails();
+    }
   }
 
   /**
@@ -523,6 +838,31 @@
   els.cancel.addEventListener("click", closeForm);
   els.provider.addEventListener("change", renderNote);
   els.stopAll.addEventListener("click", () => send({ op: "stop-all" }));
+
+  for (const [field, { input }] of Object.entries(TEXT_FIELDS)) {
+    input.addEventListener("input", () => {
+      dirty[field] = true;
+    });
+    input.addEventListener("blur", () => commitText(field));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitText(field);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        revertText(field);
+      }
+    });
+  }
+  details.provider.addEventListener("change", () => changeField("provider", details.provider.value));
+  details.visibility.addEventListener("change", () => changeField("visibility", details.visibility.value));
+  details.keepUrl.addEventListener("change", () => changeField("keepUrl", details.keepUrl.checked));
+  details.autoStart.addEventListener("change", () => changeField("autoStart", details.autoStart.checked));
+  details.remove.addEventListener("click", () => {
+    if (shownId !== null) {
+      send({ op: "remove", id: shownId });
+    }
+  });
 
   els.form.addEventListener("submit", (event) => {
     event.preventDefault();
