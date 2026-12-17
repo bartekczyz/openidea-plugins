@@ -503,7 +503,9 @@ impl TunnelPlugin {
 
     /// Polls a tunnel; refreshes the window (the one that started it) when its status
     /// changed, it printed output, a change is still unshown or it no longer runs. A
-    /// tunnel that no longer runs is not polled again.
+    /// tunnel started without a window (auto-start) has a timer without one: its state is
+    /// posted to the page still on its project instead. A tunnel that no longer runs is
+    /// not polled again.
     fn on_poll(&mut self, timer: &str, ctx: &Invocation) {
         let Some(id) = timer_tunnel(timer).map(String::from) else { return };
         let unshown = self.unshown.remove(&id);
@@ -519,7 +521,10 @@ impl TunnelPlugin {
             self.keep_polling(project_for(&root, ctx).as_ref(), &root, &id);
         }
         if changed || unshown || new_output || !self.supervisor.is_running(&id) {
-            self.refresh(ctx);
+            match ctx.project() {
+                Some(_) => self.refresh(ctx),
+                None => self.post_state(&root, false),
+            }
         }
     }
 

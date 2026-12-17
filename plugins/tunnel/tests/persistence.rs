@@ -112,6 +112,21 @@ fn an_auto_start_tunnel_starts_on_startup_and_stops_when_its_project_closes() {
 }
 
 #[test]
+fn a_tunnel_started_on_startup_shows_its_changes_without_a_window() {
+    let mut ide = ide();
+    add_auto_start(&mut ide);
+    ide.restart();
+    let timer = poll_timers(&ide).pop().unwrap();
+    // Its timer has no window: the state goes to the page still on the project.
+    ide.host.set_project_root(None);
+    ide.advance(31_000);
+    ide.fire(&timer);
+    let state = ide.last_state();
+    assert_eq!((&state["window"], &state["project"]), (&json!(false), &json!(ROOT)));
+    assert_eq!(state["tunnels"][0]["status"], "failed");
+}
+
+#[test]
 fn a_project_opened_later_auto_starts_on_its_first_window_call() {
     let mut ide = ide();
     ide.host.set_project_root(Some(LATER));
