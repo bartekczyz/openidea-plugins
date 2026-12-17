@@ -84,8 +84,8 @@ fn a_tunnel_without_a_url_fails_after_the_timeout_and_can_be_retried() {
 
     assert_eq!(ide.run(&retry.command, retry.argument.as_deref()), Ok(None));
     assert_eq!(ide.host.timers().len(), 1);
-    // The old tunnel is gone: it can't be retried twice.
-    assert_eq!(ide.run("retry", retry.argument.as_deref()), Err(Error::NotFound(NO_TUNNEL.into())));
+    // The same tunnel runs again: it can't be retried twice.
+    assert!(matches!(ide.run("retry", retry.argument.as_deref()), Err(Error::Invalid(_))));
 }
 
 #[test]

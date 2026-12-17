@@ -67,9 +67,11 @@ mod tests {
     fn tunnel() -> Tunnel {
         Tunnel {
             id: "t3".into(),
+            name: "localhost:5173".into(),
             project: "/p".into(),
             target: parse("5173").unwrap(),
             provider: ProviderId::Cloudflare,
+            visibility: "Public",
             status: Status::Live,
             url: Some("https://a.trycloudflare.com".into()),
             error: None,

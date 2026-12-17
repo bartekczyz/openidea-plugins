@@ -18,6 +18,14 @@ impl Provider for Cloudflare {
         ProviderId::Cloudflare
     }
 
+    fn name(&self) -> &'static str {
+        "Cloudflare"
+    }
+
+    fn visibility(&self) -> &'static str {
+        "Public"
+    }
+
     fn program(&self) -> &'static str {
         "cloudflared"
     }

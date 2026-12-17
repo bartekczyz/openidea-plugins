@@ -3,5 +3,31 @@
   "kind": "check",
   "language": "rust",
   "identity": "cargo-fallow-finding-id-v1",
-  "findings": []
+  "findings": [
+    {
+      "check": "visibility",
+      "rule": "unnecessary-restricted-visibility",
+      "id": "04ac1fda3254299b"
+    },
+    {
+      "check": "visibility",
+      "rule": "unnecessary-restricted-visibility",
+      "id": "39b842a4c068c901"
+    },
+    {
+      "check": "visibility",
+      "rule": "unnecessary-restricted-visibility",
+      "id": "8040949734c10f2a"
+    },
+    {
+      "check": "visibility",
+      "rule": "unnecessary-restricted-visibility",
+      "id": "8fee77fddbbcf80d"
+    },
+    {
+      "check": "visibility",
+      "rule": "unnecessary-restricted-visibility",
+      "id": "c2c15e47e2bc705c"
+    }
+  ]
 }

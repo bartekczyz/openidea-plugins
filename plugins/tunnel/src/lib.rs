@@ -1,15 +1,21 @@
 //! Tunnel: shares a local port with a public link through a tunnel CLI.
 
+// Remove with the tool window wiring (Task 2): protocol, window and the supervisor/tunnel
+// additions are only used by tests until then.
+#![cfg_attr(not(test), allow(dead_code))]
+
 mod cloudflare;
 mod failure;
 mod host_child;
 pub mod messages;
 mod notify;
+mod protocol;
 mod provider;
 mod supervisor;
 mod target;
 mod timer;
 mod tunnel;
+mod window;
 
 use crate::cloudflare::{CONFIG_DIRS, CONFIG_FILES, has_ingress_rules};
 use crate::failure::classify;
