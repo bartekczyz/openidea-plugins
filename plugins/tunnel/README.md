@@ -26,6 +26,8 @@ Dev Tunnels shares a port on this computer (`localhost`, `127.0.0.1` or `[::1]`)
 
 Each pick remembers your last choice per project. The plugin checks the sign-in with `devtunnel user show`; when you are signed out it asks for **Microsoft account or Entra ID** or **GitHub** and runs `devtunnel user login` (your browser opens), then starts the tunnel. A tunnel that fails because the sign-in expired offers **Sign In to Dev Tunnels**, which signs in and retries it.
 
+The Tunnels window's Forward form doesn't ask: Dev Tunnels uses the project's last choices (Private and a new URL each time at first). When you are signed out it asks how to sign in where it can, else it tells you to sign in from **Forward a Port...**.
+
 A new tunnel runs `devtunnel create`, `devtunnel port create <id>`, for Tenant `devtunnel access create <id> --tenant`, then `devtunnel host <id>` (never `host -p`: the host kills processes without letting a temporary tunnel delete itself). The plugin records each tunnel id it created. When a tunnel that is not kept stops, fails or its project closes, the plugin runs `devtunnel delete <id> --force`; ids left over because the IDE quit while they ran are deleted the next time the plugin loads.
 
 Visitors of a Dev Tunnels link see an anti-phishing page on their first visit. Microsoft deletes tunnels unused for 30 days: a kept tunnel that expired is forgotten, and Retry creates a new one (with a new URL).

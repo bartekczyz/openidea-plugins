@@ -6,7 +6,8 @@ mod common;
 use common::{Ide, ROOT};
 use openidea_plugin::host::storage;
 use openidea_plugin::{Error, NotificationAction, ProcessOutput};
-use tunnel::messages::{LOCAL_ONLY, SIGN_IN_BUSY, SIGN_IN_TIMEOUT};
+use serde_json::Value;
+use tunnel::messages::{LOCAL_ONLY, SIGN_IN_BUSY, SIGN_IN_FIRST, SIGN_IN_TIMEOUT};
 
 // Reconstructed from Microsoft docs (see the devtunnel unit tests for the source).
 const SIGNED_IN: &str = include_str!("fixtures/devtunnel-user-show.json");
@@ -177,4 +178,71 @@ fn a_refused_login_is_reported_and_does_not_count_as_a_start() {
     // Nothing is signing in, so signing in is not refused as busy.
     ide.host.answer_next_prompt(Some(&["github"]));
     assert_eq!(ide.run("sign-in", None), Ok(None));
+}
+
+const ADD_3000: &str = r#"{"op":"add","target":"3000","provider":"devtunnel"}"#;
+
+fn add_errors(ide: &Ide) -> Vec<Value> {
+    ide.posted_op("add-result").into_iter().map(|m| m["error"].clone()).collect()
+}
+
+#[test]
+fn the_window_adds_with_the_last_choices() {
+    let mut ide = ide(SIGNED_IN);
+    // No choices yet: private, new URL each time.
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    assert_eq!(add_errors(&ide), [Value::Null]);
+    let rows = ide.last_state()["tunnels"].clone();
+    assert_eq!((rows[0]["provider"].as_str(), rows[0]["visibility"].as_str()), (Some("devtunnel"), Some("Private")));
+
+    ide.forward_with(&["5173", "devtunnel", "tenant", "keep"]).unwrap();
+    assert_eq!(ide.send(r#"{"op":"add","target":"8080","provider":"devtunnel"}"#), Ok(()));
+    assert_eq!(ide.last_state()["tunnels"][2]["visibility"], "Tenant");
+    assert_eq!(stored(&ide, "last-provider:"), ["devtunnel"]);
+    assert_eq!(stored(&ide, "last-target:"), ["8080"]);
+}
+
+#[test]
+fn the_window_refuses_non_local_targets() {
+    let mut ide = ide(SIGNED_IN);
+    assert_eq!(ide.send(r#"{"op":"add","target":"example.com:80","provider":"devtunnel"}"#), Ok(()));
+    assert_eq!(add_errors(&ide), [Value::from(LOCAL_ONLY)]);
+    assert!(ide.host.process_runs().is_empty());
+}
+
+#[test]
+fn the_window_signs_in_only_when_it_can_ask() {
+    let mut ide = ide(SIGNED_OUT);
+    // The sign-in pick is not answered (as where a page message can't ask).
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    assert_eq!(add_errors(&ide), [Value::from(SIGN_IN_FIRST)]);
+    assert!(ide.host.timers().is_empty());
+
+    ide.host.answer_next_prompt(Some(&["microsoft"]));
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    assert_eq!(add_errors(&ide)[1], Value::Null);
+    assert_eq!(ide.host.timers().get(LOGIN_TIMER), Some(&1000));
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    assert_eq!(add_errors(&ide)[2], Value::from(SIGN_IN_BUSY));
+}
+
+#[test]
+fn the_window_shows_a_refused_devtunnel_with_its_fix() {
+    let mut ide = Ide::new();
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    let error = add_errors(&ide)[0].as_str().unwrap().to_owned();
+    assert!(error.starts_with("devtunnel is not allowed"), "{error}");
+    let providers = ide.last_state()["providers"].clone();
+    assert_eq!(providers[1]["id"], "devtunnel");
+    assert_eq!(providers[1]["available"], false);
+    assert_eq!(providers[1]["fixes"], serde_json::json!(["permissions"]));
+}
+
+#[test]
+fn removing_a_tunnel_from_the_window_forgets_it() {
+    let mut ide = ide(SIGNED_IN);
+    ide.forward_with(&["3000", "devtunnel", "private", "keep"]).unwrap();
+    assert_eq!(ide.send(r#"{"op":"remove","id":"t1"}"#), Ok(()));
+    assert!(ide.last_state()["tunnels"].as_array().unwrap().is_empty());
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER));
 }
