@@ -49,7 +49,7 @@ impl ProviderState {
         Self {
             id: provider.id().as_str(),
             name: provider.name(),
-            note: provider.visibility_note(provider.visibilities()[0]),
+            note: provider.note(),
             available: failure.is_none(),
             reason: failure.map(|f| f.message.clone()),
             fixes: failure.map(|f| f.fixes.iter().map(|fix| fix_name(*fix)).collect()).unwrap_or_default(),
@@ -61,6 +61,8 @@ fn fix_name(fix: Fix) -> &'static str {
     match fix {
         Fix::OpenPermissions => "permissions",
         Fix::Install => "install",
+        // A tunnel's fix, not a provider's: the page has no button for it.
+        Fix::SignIn => "sign-in",
     }
 }
 
@@ -174,6 +176,7 @@ mod tests {
             status,
             url: None,
             error: None,
+            fixes: Vec::new(),
             output: vec![],
             run_lines: 0,
             from_window: true,

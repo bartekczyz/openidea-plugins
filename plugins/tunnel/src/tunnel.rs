@@ -1,5 +1,6 @@
 //! One tunnel and how its state changes (pure).
 
+use crate::failure::{Failure, Fix};
 use crate::messages;
 use crate::provider::{ProviderId, provider};
 use crate::target::Target;
@@ -19,7 +20,6 @@ pub enum Visibility {
     Public,
 }
 
-#[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
 impl Visibility {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -68,6 +68,8 @@ pub struct Tunnel {
     pub status: Status,
     pub url: Option<String>,
     pub error: Option<String>,
+    /// What may fix the failure, when a step could not start.
+    pub fixes: Vec<Fix>,
     /// The last `OUTPUT_LINES` lines of both streams: per poll, stdout lines then stderr lines.
     pub output: Vec<String>,
     /// How many lines the current run pushed (at most `OUTPUT_LINES`): the tail of
@@ -100,8 +102,7 @@ impl Tunnel {
 
     /// A tunnel never exits successfully on its own, so any exit is a failure.
     pub fn on_exit(&mut self, code: i32) -> bool {
-        let run = &self.output[self.output.len().saturating_sub(self.run_lines)..];
-        let last = run.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
+        let last = self.run_output().iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
         let last = last.map(shorten);
         let reason = messages::exited(self.program(), code, last.as_deref());
         self.fail(reason)
@@ -129,8 +130,12 @@ impl Tunnel {
     }
 
     /// The tunnel could not move on to its next step.
-    pub fn on_step_error(&mut self, reason: String) -> bool {
-        self.fail(reason)
+    pub fn on_step_error(&mut self, failure: Failure) -> bool {
+        let failed = self.fail(failure.message);
+        if failed {
+            self.fixes = failure.fixes;
+        }
+        failed
     }
 
     pub fn stop(&mut self) -> bool {
@@ -163,6 +168,11 @@ impl Tunnel {
         self.error = None;
         self.run_lines = 0;
         true
+    }
+
+    /// The output lines of the current run.
+    pub fn run_output(&self) -> &[String] {
+        &self.output[self.output.len().saturating_sub(self.run_lines)..]
     }
 
     pub fn push_output(&mut self, line: &str) {
@@ -221,6 +231,7 @@ mod tests {
             status,
             url: None,
             error: None,
+            fixes: Vec::new(),
             output: vec![],
             run_lines: 0,
             from_window: true,
@@ -325,13 +336,14 @@ mod tests {
         assert!(t.on_setup_timeout());
         assert_eq!(t.error.as_deref(), Some("devtunnel did not finish setting up the tunnel within 30 seconds."));
         let mut t = tunnel(Status::Starting);
-        assert!(t.on_step_error("no id".into()));
-        assert_eq!((t.status, t.error.as_deref()), (Status::Failed, Some("no id")));
+        assert!(t.on_step_error(Failure::new("not allowed".into(), &[Fix::OpenPermissions])));
+        assert_eq!((t.status, t.error.as_deref()), (Status::Failed, Some("not allowed")));
+        assert_eq!(t.fixes, [Fix::OpenPermissions]);
         for status in [Status::Failed, Status::Stopped] {
             let mut t = tunnel(status);
             assert!(!t.on_setup_timeout());
-            assert!(!t.on_step_error("x".into()));
-            assert_eq!(t.error, None);
+            assert!(!t.on_step_error(Failure::new("x".into(), &[Fix::Install])));
+            assert_eq!((t.error, t.fixes), (None, vec![]));
         }
     }
 

@@ -20,7 +20,7 @@ impl ProviderId {
 
     /// Every provider, in the order a window lists them.
     pub fn all() -> &'static [ProviderId] {
-        &[Self::Cloudflare]
+        &[Self::Cloudflare, Self::DevTunnels]
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -50,14 +50,16 @@ pub trait Provider {
     /// The public URL in one output line, if the line announces it.
     fn parse_url(&self, line: &str) -> Option<String>;
     /// Who may open a link: the visibilities the provider offers.
-    #[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
     fn visibilities(&self) -> &'static [Visibility];
+    /// What the Tunnels window says about it.
+    fn note(&self) -> &'static str {
+        PUBLIC_LINK_NOTE
+    }
     /// What to tell the user about who can open a link of visibility `v`.
     fn visibility_note(&self, _v: Visibility) -> &'static str {
         PUBLIC_LINK_NOTE
     }
     /// Whether it can share only a port on this machine.
-    #[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
     fn local_only(&self) -> bool {
         false
     }
@@ -114,7 +116,7 @@ mod tests {
     #[test]
     fn all_lists_every_provider_once() {
         let ids = ProviderId::all();
-        assert_eq!(ids, [ProviderId::Cloudflare]);
+        assert_eq!(ids, [ProviderId::Cloudflare, ProviderId::DevTunnels]);
         for id in ids {
             assert_eq!(ProviderId::parse(id.as_str()), Some(*id));
         }

@@ -1,14 +1,17 @@
 //! Tunnel: shares a local port with a public link through a tunnel CLI.
 
+mod cleanup;
 mod cloudflare;
-#[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
 mod devtunnel;
 mod failure;
 mod host_child;
+mod login;
 pub mod messages;
 mod notify;
+mod picks;
 mod protocol;
 mod provider;
+mod store;
 mod supervisor;
 mod target;
 mod timer;
@@ -16,11 +19,14 @@ mod tunnel;
 mod view;
 mod window;
 
+use crate::cleanup::{DELETE_TIMER, Deletions};
 use crate::cloudflare::{CONFIG_DIRS, CONFIG_FILES, Cloudflare, has_ingress_rules};
+use crate::devtunnel::Setup;
 use crate::failure::{Failure, classify};
 use crate::host_child::HostChild;
+use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
-use crate::provider::{ProviderId, provider};
+use crate::provider::{Launch, ProviderId, provider};
 use crate::supervisor::{Change, NewTunnel, Supervisor, TunnelProcess};
 use crate::target::Target;
 use crate::timer::{is_poll_timer, poll_timer_id, root_hash, timer_tunnel};
@@ -32,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// How often a project's running tunnels are polled.
+/// How often a project's running tunnels (and Dev Tunnels sign-ins and deletions) are polled.
 const POLL_MS: u32 = 1000;
 
 pub struct TunnelPlugin {
@@ -42,6 +48,8 @@ pub struct TunnelPlugin {
     /// Tunnels whose change was found by a poll from another project's window, so their
     /// own window has yet to show it.
     unshown: HashSet<String>,
+    deletions: Deletions,
+    signing_in: Option<Box<SignIn>>,
     clock: fn() -> u64,
 }
 
@@ -77,9 +85,9 @@ fn last_target_key(root: &str) -> String {
 }
 
 /// Tells the user a share failed; `retry` is the tunnel they can start again.
-fn report_failure(project: Option<&Project>, label: &str, error: &Error, retry: Option<&str>) {
+fn report_failure(project: Option<&Project>, label: &str, error: &Error, retry: Option<&str>, id: ProviderId) {
     let Some(project) = project else { return };
-    let provider = provider(ProviderId::Cloudflare);
+    let provider = provider(id);
     let failure = classify(error, provider.program());
     send(project, &notify::failed(label, &failure.message, retry, &failure.fixes, provider));
 }
@@ -100,9 +108,24 @@ fn warn_about_config(project: &Project) {
     }
 }
 
+/// The visibility a new Dev Tunnels tunnel has once `create` ran: tenant access comes later.
+fn created_visibility(v: Visibility) -> Visibility {
+    match v {
+        Visibility::Public => Visibility::Public,
+        Visibility::Private | Visibility::Tenant => Visibility::Private,
+    }
+}
+
 impl TunnelPlugin {
     pub fn with_clock(clock: fn() -> u64) -> Self {
-        Self { supervisor: Supervisor::default(), unavailable: HashMap::new(), unshown: HashSet::new(), clock }
+        Self {
+            supervisor: Supervisor::default(),
+            unavailable: HashMap::new(),
+            unshown: HashSet::new(),
+            deletions: Deletions::default(),
+            signing_in: None,
+            clock,
+        }
     }
 
     fn forward_port(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
@@ -110,41 +133,32 @@ impl TunnelPlugin {
         let last = host::storage::get(&last_target_key(&root)).ok().flatten();
         let input = host::input(messages::TARGET_PROMPT, last.as_deref())?.ok_or(Error::Cancelled)?;
         let target = target::parse(&input).map_err(Error::Invalid)?;
-        let label = target.label();
-        if let Err(error) = self.start_tunnel(ctx, &project, &root, &input, target, ProviderId::Cloudflare) {
-            report_failure(Some(&project), &label, &error, None);
+        let new = picks::new_tunnel(&root, target)?;
+        let (label, id) = (new.target.label(), new.provider);
+        match self.begin(ctx, &project, new) {
+            Begin::Started | Begin::SigningIn => {
+                let _ = host::storage::set(&last_target_key(&root), input.trim());
+            }
+            Begin::NotStarted => {}
+            Begin::Failed(error) => report_failure(Some(&project), &label, &error, None, id),
+            Begin::Refused(error) => return Err(error),
         }
         Ok(None)
     }
 
-    /// Starts a new tunnel from a window and keeps polling it; remembers `input` and warns
-    /// about a cloudflared config that would override it. Fails when it can't be polled.
-    fn start_tunnel(
-        &mut self,
-        ctx: &Invocation,
-        project: &Project,
-        root: &str,
-        input: &str,
-        target: Target,
-        provider_id: ProviderId,
-    ) -> Result<String, Error> {
+    /// Starts a new tunnel from a window and keeps polling it; warns about a cloudflared
+    /// config that would override it. Fails when it can't be polled.
+    fn start_tunnel(&mut self, ctx: &Invocation, project: &Project, new: NewTunnel) -> Result<String, Error> {
+        let (root, provider_id) = (new.project.clone(), new.provider);
         self.reap_at_limit(ctx);
-        let now = (self.clock)();
-        let new = NewTunnel {
-            project: root.to_string(),
-            target: target.clone(),
-            provider: provider_id,
-            visibility: Visibility::Public,
-            keep_url: false,
-            from_window: true,
-        };
-        let launch = Cloudflare.launch(&target);
-        let started = self.supervisor.start(new, launch, now, |command| spawn(project, command));
+        let launch = self.launch(&root, &new.target, provider_id, new.visibility, new.keep_url);
+        let started = self.supervisor.start(new, launch, (self.clock)(), |command| spawn(project, command));
         self.note_availability(provider_id, started.as_ref().err());
         let id = started?;
-        self.schedule_poll(root, &id)?;
-        let _ = host::storage::set(&last_target_key(root), input.trim());
-        warn_about_config(project);
+        self.schedule_poll(Some(project), &root, &id)?;
+        if provider_id == ProviderId::Cloudflare {
+            warn_about_config(project);
+        }
         Ok(id)
     }
 
@@ -153,18 +167,36 @@ impl TunnelPlugin {
         if tunnel.is_active() {
             return Err(Error::Invalid(messages::NOT_RETRYABLE.into()));
         }
-        let (root, label, provider_id) = (tunnel.project.clone(), tunnel.target.label(), tunnel.provider);
-        let launch = Cloudflare.launch(&tunnel.target);
+        let (root, target, provider_id) = (tunnel.project.clone(), tunnel.target.clone(), tunnel.provider);
+        let (visibility, keep_url) = (tunnel.visibility, tunnel.keep_url);
         let project = project_for(&root, ctx).ok_or_else(no_tunnel)?;
         self.reap_at_limit(ctx);
-        let now = (self.clock)();
-        let started = self.supervisor.retry(id, launch, now, |command| spawn(&project, command));
+        let launch = self.launch(&root, &target, provider_id, visibility, keep_url);
+        let started = self.supervisor.retry(id, launch, (self.clock)(), |command| spawn(&project, command));
         self.note_availability(provider_id, started.as_ref().err());
         match started {
             Ok(id) => self.keep_polling(Some(&project), &root, &id),
-            Err(error) => report_failure(Some(&project), &label, &error, Some(id)),
+            Err(error) => report_failure(Some(&project), &target.label(), &error, Some(id), provider_id),
         }
         Ok(None)
+    }
+
+    /// How a tunnel comes up. A kept Dev Tunnels tunnel hosts the project's kept tunnel for the
+    /// same target that no running tunnel hosts, when there is one.
+    fn launch(&self, root: &str, target: &Target, id: ProviderId, v: Visibility, keep: bool) -> Box<dyn Launch> {
+        match id {
+            ProviderId::Cloudflare => Cloudflare.launch(target),
+            ProviderId::DevTunnels => {
+                let existing = keep.then(|| store::reusable(root, &target.origin(), |id| self.hosts(id))).flatten();
+                Box::new(Setup::new(target.clone(), v, existing))
+            }
+        }
+    }
+
+    /// Whether a running tunnel hosts the Dev Tunnels tunnel `remote`.
+    fn hosts(&self, remote: &str) -> bool {
+        let ids = self.supervisor.all_running_ids();
+        ids.iter().filter_map(|id| self.supervisor.tunnel(id)).any(|t| t.devtunnel_id.as_deref() == Some(remote))
     }
 
     /// Children the host already killed (a closed window) still count against the limit
@@ -172,6 +204,8 @@ impl TunnelPlugin {
     /// shows its own project's tunnels; a change to another project's tunnel is left to
     /// its own timer (kept even when it stopped), which shows it in its window.
     fn reap_at_limit(&mut self, ctx: &Invocation) {
+        // Finished deletions free their process slot too.
+        self.poll_deletions();
         if !self.supervisor.is_full() {
             return;
         }
@@ -190,32 +224,43 @@ impl TunnelPlugin {
     }
 
     /// Schedules the tunnel's next poll. Without a timer nothing would poll it, so a
-    /// failure stops the tunnel.
-    fn schedule_poll(&mut self, root: &str, id: &str) -> Result<(), Error> {
+    /// failure stops the tunnel. `project` is its project, when open.
+    fn schedule_poll(&mut self, project: Option<&Project>, root: &str, id: &str) -> Result<(), Error> {
         let scheduled = host::schedule(&poll_timer_id(root, id), POLL_MS);
         if scheduled.is_err() {
-            self.supervisor.stop(id);
+            self.stop_one(id, project);
         }
         scheduled
     }
 
     /// Schedules the tunnel's next poll, or tells the user it stopped.
     fn keep_polling(&mut self, project: Option<&Project>, root: &str, id: &str) {
-        if let Err(error) = self.schedule_poll(root, id) {
-            let label = self.supervisor.tunnel(id).map(|t| t.target.label()).unwrap_or_default();
-            report_failure(project, &label, &error, Some(id));
+        if let Err(error) = self.schedule_poll(project, root, id) {
+            let Some(t) = self.supervisor.tunnel(id) else { return };
+            report_failure(project, &t.target.label(), &error, Some(id), t.provider);
         }
     }
 
-    fn stop_all(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
-        let (_, root) = window_project(ctx)?;
-        Ok(Some(messages::stopped(self.stop_project(&root))))
+    /// Stops a tunnel and deletes its Dev Tunnels tunnel when it is not kept. Whether it ran.
+    fn stop_one(&mut self, id: &str, project: Option<&Project>) -> bool {
+        let stopped = self.supervisor.stop(id);
+        if stopped {
+            self.delete_remote(id, project);
+        }
+        stopped
     }
 
-    /// Stops a project's tunnels and cancels their timers; returns how many.
-    fn stop_project(&mut self, root: &str) -> usize {
+    fn stop_all(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
+        let (project, root) = window_project(ctx)?;
+        Ok(Some(messages::stopped(self.stop_project(&root, Some(&project)))))
+    }
+
+    /// Stops a project's tunnels, deletes the Dev Tunnels tunnels not kept and cancels their
+    /// timers; returns how many. `project` is the project when it is still open.
+    fn stop_project(&mut self, root: &str, project: Option<&Project>) -> usize {
         let stopped = self.supervisor.stop_project(root);
         for id in &stopped {
+            self.delete_remote(id, project);
             self.forget_timer(root, id);
         }
         stopped.len()
@@ -238,7 +283,7 @@ impl TunnelPlugin {
     /// Stops one tunnel and cancels its timer.
     fn stop_tunnel(&mut self, ctx: &Invocation, id: &str) -> Result<(), Error> {
         let root = self.tunnel_in(ctx, id)?.project.clone();
-        self.supervisor.stop(id);
+        self.stop_one(id, project_for(&root, ctx).as_ref());
         self.forget_timer(&root, id);
         Ok(())
     }
@@ -246,6 +291,7 @@ impl TunnelPlugin {
     /// Forgets a tunnel, stopping it first.
     fn remove_tunnel(&mut self, ctx: &Invocation, id: &str) -> Result<(), Error> {
         let root = self.tunnel_in(ctx, id)?.project.clone();
+        self.stop_one(id, project_for(&root, ctx).as_ref());
         self.forget_timer(&root, id);
         self.supervisor.remove(id);
         Ok(())
@@ -285,7 +331,7 @@ impl TunnelPlugin {
         let Some(root) = self.supervisor.tunnel(id).map(|t| t.project.clone()) else { return false };
         // A setup step's successor runs in the tunnel's project, which must still be open.
         let spawn_next = |command: &Command| {
-            let project = project_for(&root, ctx).ok_or_else(|| Error::Invalid(messages::NO_PROJECT.into()))?;
+            let project = project_for(&root, ctx).ok_or_else(|| Error::Failed(messages::PROJECT_CLOSED.into()))?;
             spawn(&project, command)
         };
         let changes = self.supervisor.tick_tunnel(id, (self.clock)(), spawn_next);
@@ -300,18 +346,28 @@ impl TunnelPlugin {
     /// and status item when that window now shows another one). The event has no window,
     /// so the state posted here only updates a page still on this project.
     fn on_project_closed(&mut self, root: &str) {
-        self.supervisor.stop_project(root);
+        for id in self.supervisor.stop_project(root) {
+            self.delete_remote(&id, None);
+        }
         self.post_state(root, false);
     }
 
-    fn announce(&self, change: &Change, ctx: &Invocation) {
+    fn announce(&mut self, change: &Change, ctx: &Invocation) {
         let (Change::Live { id } | Change::Failed { id } | Change::Created { id }) = change;
         let Some(tunnel) = self.supervisor.tunnel(id) else { return };
-        let Some(project) = project_for(&tunnel.project, ctx) else { return };
+        let project = project_for(&tunnel.project, ctx);
         match change {
-            Change::Live { id } => self.announce_live(&project, id),
-            Change::Failed { id } => self.announce_failed(&project, id),
-            Change::Created { .. } => {}
+            Change::Live { .. } => {
+                store::save(tunnel, tunnel.visibility);
+                if let Some(project) = &project {
+                    self.announce_live(project, id);
+                }
+            }
+            Change::Failed { .. } => {
+                self.announce_failed(project.as_ref(), id);
+                self.delete_remote(id, project.as_ref());
+            }
+            Change::Created { .. } => store::save(tunnel, created_visibility(tunnel.visibility)),
         }
     }
 
@@ -323,11 +379,17 @@ impl TunnelPlugin {
         send(project, &notify::live(tunnel, url, provider(tunnel.provider), copied));
     }
 
-    fn announce_failed(&self, project: &Project, id: &str) {
+    /// Tells why a tunnel failed. A kept tunnel that no longer exists is forgotten, so Retry
+    /// creates a new one.
+    fn announce_failed(&self, project: Option<&Project>, id: &str) {
         let Some(tunnel) = self.supervisor.tunnel(id) else { return };
+        if let (true, Some(remote)) = (failure::tunnel_gone(tunnel), &tunnel.devtunnel_id) {
+            store::remove(&store::key(&tunnel.project, remote));
+        }
+        let Some(project) = project else { return };
+        let failure = failure::of_tunnel(tunnel);
         let provider = provider(tunnel.provider);
-        let body = tunnel.error.as_deref().unwrap_or_default();
-        send(project, &notify::failed(&tunnel.target.label(), body, Some(id), &[], provider));
+        send(project, &notify::failed(&tunnel.target.label(), &failure.message, Some(id), &failure.fixes, provider));
     }
 }
 
@@ -335,6 +397,7 @@ impl Plugin for TunnelPlugin {
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
         // `events` is a required capability, so this cannot be refused.
         let _ = host::subscribe(EventKind::ProjectClosed);
+        self.delete_leftovers();
         Ok(())
     }
 
@@ -344,6 +407,7 @@ impl Plugin for TunnelPlugin {
             "stop-all" => self.stop_all(ctx),
             "stop" => self.stop_tunnel(ctx, arg.unwrap_or_default()).map(|()| None),
             "retry" => self.retry(ctx, arg.unwrap_or_default()),
+            "sign-in" => self.sign_in_command(ctx, arg),
             "copy-url" => self.url_of(ctx, arg).and_then(|url| host::copy_to_clipboard(&url)).map(|()| None),
             "open-url" => self.url_of(ctx, arg).and_then(|url| host::open_url(&url)).map(|()| None),
             "open-permissions" => host::open_permissions().map(|()| None),
@@ -359,6 +423,11 @@ impl Plugin for TunnelPlugin {
         for event in events {
             match event {
                 Event::Timer(id) if is_poll_timer(id) => self.on_poll(id, ctx),
+                Event::Timer(id) if id == LOGIN_TIMER => {
+                    self.poll_sign_in(ctx);
+                    self.refresh(ctx);
+                }
+                Event::Timer(id) if id == DELETE_TIMER => self.poll_deletions(),
                 Event::ProjectClosed(root) => self.on_project_closed(root),
                 _ => {}
             }

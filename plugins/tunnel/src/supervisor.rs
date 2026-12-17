@@ -1,6 +1,6 @@
 //! Runs tunnels: owns the children, turns their output into state changes.
 
-use crate::failure::classify;
+use crate::failure::{Failure, classify};
 use crate::messages;
 use crate::provider::{Launch, ProviderId, Step, Stream, provider};
 use crate::target::Target;
@@ -32,7 +32,6 @@ pub enum Change {
         id: String,
     },
     /// The provider created a tunnel (its id is in `devtunnel_id`) the caller must remember.
-    #[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
     Created {
         id: String,
     },
@@ -105,6 +104,7 @@ impl Supervisor {
             status: Status::Starting,
             url: None,
             error: None,
+            fixes: Vec::new(),
             output: Vec::new(),
             run_lines: 0,
             from_window: new.from_window,
@@ -291,9 +291,9 @@ impl Running {
     ) -> Option<bool> {
         let program = provider(tunnel.provider).program();
         let stdout = std::mem::take(&mut self.setup_stdout);
-        let next = self.launch.next(Some(&stdout)).and_then(|step| {
+        let next = self.launch.next(Some(&stdout)).map_err(|reason| Failure::new(reason, &[])).and_then(|step| {
             let (setup, command) = split(step);
-            self.process = spawn(&command).map_err(|error| classify(&error, program).message)?;
+            self.process = spawn(&command).map_err(|error| classify(&error, program))?;
             (self.setup, self.step_started_ms) = (setup, now_ms);
             Ok(())
         });
@@ -303,7 +303,7 @@ impl Running {
             tunnel.devtunnel_id = Some(remote.to_string());
             changes.push(Change::Created { id: tunnel.id.clone() });
         }
-        next.err().map(|reason| tunnel.on_step_error(reason))
+        next.err().map(|failure| tunnel.on_step_error(failure))
     }
 
     /// Kills a step past its deadline: `Some(failed)` when it did.
@@ -948,6 +948,7 @@ mod tests {
         assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![created(&id), Change::Failed { id: id.clone() }]);
         let t = sup.tunnel(&id).unwrap();
         assert_eq!(t.error, Some(messages::not_allowed("devtunnel")));
+        assert_eq!(t.fixes, [crate::failure::Fix::OpenPermissions]);
         assert_eq!(t.devtunnel_id.as_deref(), Some("abcd1234.euw"));
         assert_eq!((sp.commands().len(), sup.running_count()), (2, 0));
     }

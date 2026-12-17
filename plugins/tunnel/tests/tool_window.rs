@@ -42,6 +42,13 @@ fn snapshot_posts_the_window_state() {
                 "available": true,
                 "reason": null,
                 "fixes": [],
+            }, {
+                "id": "devtunnel",
+                "name": "Dev Tunnels",
+                "note": "Private, organization or public link; needs a Microsoft or GitHub sign-in",
+                "available": true,
+                "reason": null,
+                "fixes": [],
             }],
             "lastProvider": "cloudflare",
             "detected": [],

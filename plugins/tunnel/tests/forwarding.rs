@@ -44,7 +44,7 @@ fn every_project_gets_its_own_timer() {
 #[test]
 fn invalid_target_is_reported_to_the_caller() {
     let mut ide = Ide::new();
-    assert_eq!(ide.forward("abc"), Err(Error::Invalid(INVALID_TARGET.into())));
+    assert_eq!(ide.forward_with(&["abc"]), Err(Error::Invalid(INVALID_TARGET.into())));
     assert!(ide.host.timers().is_empty());
 }
 
@@ -133,7 +133,7 @@ fn a_refused_start_or_bad_input_remembers_nothing() {
     let mut ide =
         Ide::with_capabilities(&["project.read", "storage", "clipboard", "events", "fs.read:/etc/cloudflared"]);
     ide.host.add_external_file("/etc/cloudflared/config.yml", "ingress:\n  - service: x\n");
-    let _ = ide.forward("abc");
+    let _ = ide.forward_with(&["abc"]);
     ide.forward("5173").unwrap();
     assert!(last_targets(&ide).is_empty());
     // The config warning is for tunnels that started.

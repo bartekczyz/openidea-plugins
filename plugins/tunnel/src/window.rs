@@ -57,6 +57,7 @@ mod tests {
             status,
             url: url.map(String::from),
             error: None,
+            fixes: Vec::new(),
             output: vec![],
             run_lines: 0,
             keep_url: false,

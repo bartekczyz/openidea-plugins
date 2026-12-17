@@ -51,10 +51,23 @@ impl Ide {
         self.plugin.run_command(id, &ctx, arg)
     }
 
-    /// Runs `forward-port`, answering the prompt with `input`.
+    /// Runs `forward-port`, answering the prompt with `input` and the provider pick with Cloudflare.
     pub fn forward(&mut self, input: &str) -> Result<Option<String>, Error> {
-        self.host.answer_next_prompt(Some(&[input]));
+        self.forward_with(&[input, "cloudflare"])
+    }
+
+    /// Runs `forward-port`, giving `answers` to its prompt and picks in turn.
+    pub fn forward_with(&mut self, answers: &[&str]) -> Result<Option<String>, Error> {
+        for answer in answers {
+            self.host.answer_next_prompt(Some(&[answer]));
+        }
         self.run("forward-port", None)
+    }
+
+    /// Loads the plugin again, as after an IDE restart: its storage stays.
+    pub fn restart(&mut self) {
+        self.plugin = TunnelPlugin::with_clock(fake_clock);
+        self.plugin.activate(&Default::default()).unwrap();
     }
 
     /// Fires the pending timer `id`, as the IDE would, and delivers it.

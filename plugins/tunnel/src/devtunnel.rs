@@ -1,6 +1,6 @@
 //! Microsoft Dev Tunnels through the `devtunnel` CLI: command lines and output parsing.
 
-use crate::messages::{DEVTUNNEL_PUBLIC_NOTE, NO_TUNNEL_ID, PRIVATE_LINK_NOTE, TENANT_LINK_NOTE};
+use crate::messages::{DEVTUNNEL_PUBLIC_NOTE, DEVTUNNELS_NOTE, NO_TUNNEL_ID, PRIVATE_LINK_NOTE, TENANT_LINK_NOTE};
 use crate::provider::{Launch, Provider, ProviderId, Step, Stream};
 use crate::target::Target;
 use crate::tunnel::Visibility;
@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 pub struct DevTunnels;
 
-const PROGRAM: &str = "devtunnel";
+pub const PROGRAM: &str = "devtunnel";
 const HOST_SUFFIX: [&str; 2] = ["devtunnels", "ms"];
 const AUTH_ERRORS: [&str; 4] = ["login token expired", "not logged in", "unauthorized", "not authorized"];
 const GONE_ERRORS: [&str; 2] = ["tunnel not found", "tunnel is expired"];
@@ -43,6 +43,10 @@ impl Provider for DevTunnels {
 
     fn visibilities(&self) -> &'static [Visibility] {
         &[Visibility::Private, Visibility::Tenant, Visibility::Public]
+    }
+
+    fn note(&self) -> &'static str {
+        DEVTUNNELS_NOTE
     }
 
     fn visibility_note(&self, v: Visibility) -> &'static str {

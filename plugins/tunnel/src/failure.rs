@@ -1,6 +1,9 @@
 //! Maps host errors to a user message and the fixes worth offering.
 
+use crate::devtunnel::{is_auth_error, is_gone};
 use crate::messages;
+use crate::provider::ProviderId;
+use crate::tunnel::Tunnel;
 use openidea_plugin::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +11,8 @@ pub enum Fix {
     OpenPermissions,
     /// The install page of the provider's CLI.
     Install,
+    /// Sign in to Dev Tunnels, then retry the tunnel.
+    SignIn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,7 +22,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(message: String, fixes: &[Fix]) -> Self {
+    pub fn new(message: String, fixes: &[Fix]) -> Self {
         Self { message, fixes: fixes.to_vec() }
     }
 }
@@ -41,9 +46,33 @@ pub fn classify(error: &Error, program: &str) -> Failure {
     }
 }
 
+fn devtunnel_says(tunnel: &Tunnel, says: fn(&str) -> bool) -> bool {
+    tunnel.provider == ProviderId::DevTunnels && tunnel.run_output().iter().any(|line| says(line))
+}
+
+/// A kept Dev Tunnels tunnel that failed because the tunnel no longer exists.
+pub fn tunnel_gone(tunnel: &Tunnel) -> bool {
+    tunnel.keep_url && devtunnel_says(tunnel, is_gone)
+}
+
+/// Why a tunnel failed, and what may fix it: signing in when Dev Tunnels refused the sign-in.
+pub fn of_tunnel(tunnel: &Tunnel) -> Failure {
+    let message = match tunnel_gone(tunnel) {
+        true => messages::TUNNEL_GONE.into(),
+        false => tunnel.error.clone().unwrap_or_default(),
+    };
+    let mut fixes = tunnel.fixes.clone();
+    if devtunnel_says(tunnel, is_auth_error) {
+        fixes.insert(0, Fix::SignIn);
+    }
+    Failure { message, fixes }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::parse;
+    use crate::tunnel::{Status, Visibility};
 
     const PROGRAM: &str = "cloudflared";
 
@@ -95,5 +124,64 @@ mod tests {
         assert_eq!(classify(&e, PROGRAM), Failure { message: "boom".into(), fixes: vec![] });
         let e = Error::Invalid("bad".into());
         assert_eq!(classify(&e, PROGRAM).message, "invalid: bad");
+    }
+
+    fn failed(provider: ProviderId, keep_url: bool, output: &[&str]) -> Tunnel {
+        Tunnel {
+            id: "t1".into(),
+            name: "localhost:3000".into(),
+            project: "/p".into(),
+            target: parse("3000").unwrap(),
+            provider,
+            status: Status::Failed,
+            url: None,
+            error: Some("devtunnel exited with code 1".into()),
+            fixes: Vec::new(),
+            output: output.iter().map(|l| l.to_string()).collect(),
+            run_lines: output.len(),
+            from_window: true,
+            visibility: Visibility::Private,
+            keep_url,
+            devtunnel_id: Some("abc.euw".into()),
+        }
+    }
+
+    #[test]
+    fn tunnel_failure_uses_its_error_and_fixes() {
+        let mut t = failed(ProviderId::DevTunnels, false, &["boom"]);
+        t.fixes = vec![Fix::OpenPermissions];
+        assert_eq!(
+            of_tunnel(&t),
+            Failure { message: "devtunnel exited with code 1".into(), fixes: vec![Fix::OpenPermissions] }
+        );
+    }
+
+    #[test]
+    fn auth_errors_offer_sign_in_first() {
+        let mut t = failed(ProviderId::DevTunnels, false, &["Error: Login token expired."]);
+        t.fixes = vec![Fix::Install];
+        assert_eq!(of_tunnel(&t).fixes, [Fix::SignIn, Fix::Install]);
+        // Only Dev Tunnels has a sign-in to offer.
+        let t = failed(ProviderId::Cloudflare, false, &["Unauthorized"]);
+        assert!(of_tunnel(&t).fixes.is_empty());
+    }
+
+    #[test]
+    fn only_the_current_run_counts() {
+        let mut t = failed(ProviderId::DevTunnels, true, &["Tunnel not found.", "Unauthorized"]);
+        t.run_lines = 0;
+        assert!(!tunnel_gone(&t));
+        assert!(of_tunnel(&t).fixes.is_empty());
+    }
+
+    #[test]
+    fn a_kept_tunnel_that_expired_is_gone() {
+        let t = failed(ProviderId::DevTunnels, true, &["Tunnel not found."]);
+        assert!(tunnel_gone(&t));
+        assert_eq!(of_tunnel(&t).message, messages::TUNNEL_GONE);
+        // A tunnel not kept was created just now, and a Cloudflare one has no tunnel to lose.
+        assert!(!tunnel_gone(&failed(ProviderId::DevTunnels, false, &["Tunnel not found."])));
+        assert!(!tunnel_gone(&failed(ProviderId::Cloudflare, true, &["tunnel not found"])));
+        assert!(!tunnel_gone(&failed(ProviderId::DevTunnels, true, &["boom"])));
     }
 }
