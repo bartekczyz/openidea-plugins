@@ -151,8 +151,11 @@ impl TunnelPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervisor::TunnelProcess;
+    use crate::cloudflare::Cloudflare;
+    use crate::provider::Launch;
+    use crate::supervisor::{NewTunnel, TunnelProcess};
     use crate::timer::poll_timer_id;
+    use crate::tunnel::Visibility;
     use openidea_plugin::host::Chunk;
     use openidea_plugin::mock::MockHost;
     use openidea_plugin::{Plugin, StatusMenuEntry};
@@ -174,15 +177,28 @@ mod tests {
         fn kill(&mut self) {}
     }
 
+    /// A Cloudflare tunnel of `ROOT` to `target`, not from a window.
+    fn cloudflare(target: &str) -> (NewTunnel, Box<dyn Launch>) {
+        let target = target::parse(target).unwrap();
+        let launch = Cloudflare.launch(&target);
+        let visibility = Visibility::Public;
+        let new = NewTunnel {
+            project: ROOT.into(),
+            target,
+            provider: ProviderId::Cloudflare,
+            visibility,
+            keep_url: false,
+            from_window: false,
+        };
+        (new, launch)
+    }
+
     /// A plugin with a live tunnel `t1` in `ROOT`, polled as the IDE would.
     fn live() -> (MockHost, TunnelPlugin) {
         let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
         let mut plugin = TunnelPlugin::with_clock(|| 0);
-        let target = target::parse("5173").unwrap();
-        let start = plugin
-            .supervisor
-            .start(ROOT, target, ProviderId::Cloudflare, false, 0, |_| Ok(Box::new(Cloudflared(false))));
-        let id = start.unwrap();
+        let (new, launch) = cloudflare("5173");
+        let id = plugin.supervisor.start(new, launch, 0, |_| Ok(Box::new(Cloudflared(false)))).unwrap();
         plugin.schedule_poll(ROOT, &id).unwrap();
         let timer = poll_timer_id(ROOT, &id);
         let event = host.fire_timer(&timer).unwrap();
@@ -195,9 +211,9 @@ mod tests {
         let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
         let mut plugin = TunnelPlugin::with_clock(|| 0);
         for port in 3000..3008 {
-            let target = target::parse(&port.to_string()).unwrap();
+            let (new, launch) = cloudflare(&port.to_string());
             let start = |_: &_| -> Result<Box<dyn TunnelProcess>, Error> { Ok(Box::new(Cloudflared(false))) };
-            let id = plugin.supervisor.start(ROOT, target, ProviderId::Cloudflare, false, 0, start).unwrap();
+            let id = plugin.supervisor.start(new, launch, 0, start).unwrap();
             plugin.schedule_poll(ROOT, &id).unwrap();
         }
         // A start in another project's window polls them all: they go live there.

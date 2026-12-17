@@ -6,6 +6,8 @@ use crate::target::Target;
 
 /// How long a starting tunnel may take to print its URL.
 pub const URL_TIMEOUT_MS: u64 = 30_000;
+/// How long one setup step may run.
+pub const SETUP_TIMEOUT_MS: u64 = 30_000;
 /// How many output lines a tunnel keeps.
 pub const OUTPUT_LINES: usize = 200;
 
@@ -24,6 +26,15 @@ impl Visibility {
             Self::Private => "private",
             Self::Tenant => "tenant",
             Self::Public => "public",
+        }
+    }
+
+    /// What the window shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Private => messages::PRIVATE.0,
+            Self::Tenant => messages::TENANT.0,
+            Self::Public => messages::PUBLIC.0,
         }
     }
 
@@ -54,8 +65,6 @@ pub struct Tunnel {
     pub project: String,
     pub target: Target,
     pub provider: ProviderId,
-    /// Who can open the link, as the provider's default says.
-    pub visibility: &'static str,
     pub status: Status,
     pub url: Option<String>,
     pub error: Option<String>,
@@ -64,9 +73,13 @@ pub struct Tunnel {
     /// How many lines the current run pushed (at most `OUTPUT_LINES`): the tail of
     /// `output` that belongs to it.
     pub run_lines: usize,
-    pub started_at_ms: u64,
     /// Whether it was started from a window (so a window may show prompts for it).
     pub from_window: bool,
+    pub visibility: Visibility,
+    /// Keep the provider's tunnel (and so its URL) after it stops.
+    pub keep_url: bool,
+    /// The Dev Tunnels tunnel id, once known.
+    pub devtunnel_id: Option<String>,
 }
 
 impl Tunnel {
@@ -109,6 +122,17 @@ impl Tunnel {
         self.fail(reason)
     }
 
+    /// A setup step ran past `SETUP_TIMEOUT_MS`.
+    pub fn on_setup_timeout(&mut self) -> bool {
+        let reason = messages::step_timeout(self.program(), SETUP_TIMEOUT_MS / 1000);
+        self.fail(reason)
+    }
+
+    /// The tunnel could not move on to its next step.
+    pub fn on_step_error(&mut self, reason: String) -> bool {
+        self.fail(reason)
+    }
+
     pub fn stop(&mut self) -> bool {
         if !self.is_active() {
             return false;
@@ -130,7 +154,7 @@ impl Tunnel {
 
     /// Stopped or failed -> Starting again, keeping the output (a new run starts in it).
     /// Ignored while active.
-    pub fn restart(&mut self, now_ms: u64) -> bool {
+    pub fn restart(&mut self) -> bool {
         if self.is_active() {
             return false;
         }
@@ -138,7 +162,6 @@ impl Tunnel {
         self.url = None;
         self.error = None;
         self.run_lines = 0;
-        self.started_at_ms = now_ms;
         true
     }
 
@@ -195,14 +218,15 @@ mod tests {
             project: "/p".into(),
             target: parse("3000").unwrap(),
             provider: ProviderId::Cloudflare,
-            visibility: "Public",
             status,
             url: None,
             error: None,
             output: vec![],
             run_lines: 0,
-            started_at_ms: 0,
             from_window: true,
+            visibility: Visibility::Public,
+            keep_url: false,
+            devtunnel_id: None,
         }
     }
 
@@ -295,6 +319,23 @@ mod tests {
     }
 
     #[test]
+    fn setup_timeout_and_step_error_fail_active_tunnels() {
+        let mut t = tunnel(Status::Starting);
+        t.provider = ProviderId::DevTunnels;
+        assert!(t.on_setup_timeout());
+        assert_eq!(t.error.as_deref(), Some("devtunnel did not finish setting up the tunnel within 30 seconds."));
+        let mut t = tunnel(Status::Starting);
+        assert!(t.on_step_error("no id".into()));
+        assert_eq!((t.status, t.error.as_deref()), (Status::Failed, Some("no id")));
+        for status in [Status::Failed, Status::Stopped] {
+            let mut t = tunnel(status);
+            assert!(!t.on_setup_timeout());
+            assert!(!t.on_step_error("x".into()));
+            assert_eq!(t.error, None);
+        }
+    }
+
+    #[test]
     fn stop_ends_active_tunnels_and_drops_the_url() {
         let mut t = tunnel(Status::Starting);
         t.on_url("https://a.trycloudflare.com");
@@ -329,8 +370,8 @@ mod tests {
             let mut t = tunnel(status);
             t.error = Some("boom".into());
             t.push_output("old line");
-            assert!(t.restart(42));
-            assert_eq!((t.status, t.url.clone(), t.error.clone(), t.started_at_ms), (Status::Starting, None, None, 42));
+            assert!(t.restart());
+            assert_eq!((t.status, t.url.clone(), t.error.clone()), (Status::Starting, None, None));
             assert_eq!(t.output, ["old line"]);
             assert_eq!(t.run_lines, 0);
         }
@@ -341,11 +382,11 @@ mod tests {
         let mut t = tunnel(Status::Starting);
         t.push_output("old: port in use");
         assert!(t.on_exit(1));
-        assert!(t.restart(5));
+        assert!(t.restart());
         assert!(t.on_exit(2));
         assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 2"));
 
-        assert!(t.restart(6));
+        assert!(t.restart());
         t.push_output("new: bad config");
         t.push_output("");
         assert!(t.on_exit(3));
@@ -367,8 +408,8 @@ mod tests {
     fn restart_is_ignored_while_active() {
         for status in [Status::Starting, Status::Live] {
             let mut t = tunnel(status);
-            assert!(!t.restart(9));
-            assert_eq!((t.status, t.started_at_ms), (status, 0));
+            assert!(!t.restart());
+            assert_eq!(t.status, status);
         }
     }
 

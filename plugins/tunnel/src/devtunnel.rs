@@ -1,11 +1,12 @@
 //! Microsoft Dev Tunnels through the `devtunnel` CLI: command lines and output parsing.
 
-use crate::messages::{DEVTUNNEL_PUBLIC_NOTE, PRIVATE_LINK_NOTE, TENANT_LINK_NOTE};
-use crate::provider::{Provider, ProviderId, Stream};
+use crate::messages::{DEVTUNNEL_PUBLIC_NOTE, NO_TUNNEL_ID, PRIVATE_LINK_NOTE, TENANT_LINK_NOTE};
+use crate::provider::{Launch, Provider, ProviderId, Step, Stream};
 use crate::target::Target;
 use crate::tunnel::Visibility;
 use openidea_plugin::host::Command;
 use serde::Deserialize;
+use std::collections::VecDeque;
 
 pub struct DevTunnels;
 
@@ -21,10 +22,6 @@ impl Provider for DevTunnels {
 
     fn name(&self) -> &'static str {
         "Dev Tunnels"
-    }
-
-    fn visibility(&self) -> &'static str {
-        "Private"
     }
 
     fn program(&self) -> &'static str {
@@ -86,7 +83,7 @@ fn tunnel_url(s: &str) -> Option<String> {
     let len =
         s.bytes().take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')).count();
     let (host, rest) = s.split_at(len);
-    let continues = rest.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let continues = rest.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'));
     let parts: Vec<&str> = host.split('.').collect();
     let [first, cluster, suffix @ ..] = parts.as_slice() else { return None };
     let (label, port) = first.split_once('-')?;
@@ -145,6 +142,76 @@ pub fn delete(id: &str) -> Command {
     devtunnel(&["delete", id, "--force"])
 }
 
+/// A Dev Tunnels tunnel made earlier, to host again.
+pub struct Existing {
+    pub id: String,
+    pub visibility: Visibility,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Create,
+    Port,
+    Reset,
+    Tenant,
+    Public,
+}
+
+/// Creates (or adjusts) a tunnel, then hosts it.
+pub struct Setup {
+    target: Target,
+    public: bool,
+    id: Option<String>,
+    todo: VecDeque<Stage>,
+    /// The last step was `create`: its stdout holds the id.
+    creating: bool,
+}
+
+impl Setup {
+    /// A new public tunnel is created open to anonymous visitors, so it needs no access step.
+    pub fn new(target: Target, visibility: Visibility, existing: Option<Existing>) -> Self {
+        use Stage::*;
+        let (id, todo) = match existing {
+            None if visibility == Visibility::Tenant => (None, vec![Create, Port, Tenant]),
+            None => (None, vec![Create, Port]),
+            Some(e) if e.visibility == visibility => (Some(e.id), vec![]),
+            Some(e) => match visibility {
+                Visibility::Private => (Some(e.id), vec![Reset]),
+                Visibility::Tenant => (Some(e.id), vec![Reset, Tenant]),
+                Visibility::Public => (Some(e.id), vec![Reset, Public]),
+            },
+        };
+        Self { target, public: visibility == Visibility::Public, id, todo: todo.into(), creating: false }
+    }
+
+    fn id(&self) -> Result<&str, String> {
+        self.id.as_deref().ok_or_else(|| NO_TUNNEL_ID.to_string())
+    }
+}
+
+impl Launch for Setup {
+    fn next(&mut self, setup_stdout: Option<&str>) -> Result<Step, String> {
+        if std::mem::take(&mut self.creating) {
+            self.id = setup_stdout.and_then(created_id);
+        }
+        Ok(match self.todo.pop_front() {
+            Some(Stage::Create) => {
+                self.creating = true;
+                Step::Setup(create(self.public))
+            }
+            Some(Stage::Port) => Step::Setup(port_create(self.id()?, &self.target)),
+            Some(Stage::Reset) => Step::Setup(access_reset(self.id()?)),
+            Some(Stage::Tenant) => Step::Setup(access_tenant(self.id()?)),
+            Some(Stage::Public) => Step::Setup(access_public(self.id()?)),
+            None => Step::Host(host(self.id()?)),
+        })
+    }
+
+    fn remote_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+}
+
 /// The first JSON value of `output`, which may start with a banner and end with other text.
 fn json_value<'a, T: Deserialize<'a>>(output: &'a str) -> Option<T> {
     let json = &output[output.find('{')?..];
@@ -191,7 +258,7 @@ pub fn is_gone(line: &str) -> bool {
 
 /// Whether `target` is a port on this machine.
 pub fn is_local(target: &Target) -> bool {
-    matches!(target.host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| target.host.eq_ignore_ascii_case(h))
 }
 
 #[cfg(test)]
@@ -280,6 +347,7 @@ mod tests {
             "https://a-1.euw.devtunnels.msx",
             "https://a-1.euw.devtunnels.ms_x",
             "https://a-1.euw.devtunnels.ms-x",
+            "https://tunnel-1.euw.devtunnels.ms:8000",
             "https://a-1.b.euw.devtunnels.ms",
             "https://a-1.devtunnels.ms",
             "https://a-.euw.devtunnels.ms",
@@ -350,6 +418,113 @@ mod tests {
         }
     }
 
+    /// Runs `setup` to its host step, giving each setup step `stdout`; the steps' args.
+    fn run_setup(mut setup: Setup, stdout: &str) -> Vec<String> {
+        let mut steps = Vec::new();
+        let mut last = None;
+        loop {
+            match setup.next(last).unwrap() {
+                Step::Setup(c) => steps.push(args(&c).join(" ")),
+                Step::Host(c) => {
+                    steps.push(format!("HOST {}", args(&c).join(" ")));
+                    return steps;
+                }
+            }
+            last = Some(stdout);
+        }
+    }
+
+    fn existing(id: &str, visibility: Visibility) -> Option<Existing> {
+        Some(Existing { id: id.into(), visibility })
+    }
+
+    #[test]
+    fn new_private_tunnel_steps() {
+        let setup = Setup::new(parse("5173").unwrap(), Visibility::Private, None);
+        assert_eq!(setup.remote_id(), None);
+        assert_eq!(
+            run_setup(setup, CREATE),
+            [
+                "create --json --nologo",
+                "port create abcd1234.euw -p 5173 --protocol http --nologo",
+                "HOST host abcd1234.euw --nologo",
+            ]
+        );
+    }
+
+    #[test]
+    fn new_tenant_tunnel_steps() {
+        let setup = Setup::new(parse("https://localhost:8443").unwrap(), Visibility::Tenant, None);
+        assert_eq!(
+            run_setup(setup, CREATE),
+            [
+                "create --json --nologo",
+                "port create abcd1234.euw -p 8443 --protocol https --nologo",
+                "access create abcd1234.euw --tenant --nologo",
+                "HOST host abcd1234.euw --nologo",
+            ]
+        );
+    }
+
+    #[test]
+    fn new_public_tunnel_steps() {
+        let setup = Setup::new(parse("3000").unwrap(), Visibility::Public, None);
+        assert_eq!(
+            run_setup(setup, CREATE),
+            [
+                "create --json --allow-anonymous --nologo",
+                "port create abcd1234.euw -p 3000 --protocol http --nologo",
+                "HOST host abcd1234.euw --nologo",
+            ]
+        );
+    }
+
+    #[test]
+    fn created_id_becomes_the_remote_id() {
+        let mut setup = Setup::new(parse("3000").unwrap(), Visibility::Private, None);
+        setup.next(None).unwrap();
+        assert_eq!(setup.remote_id(), None);
+        setup.next(Some(CREATE)).unwrap();
+        assert_eq!(setup.remote_id(), Some("abcd1234.euw"));
+        // Later stdout does not replace the id.
+        setup.next(Some(r#"{"tunnel":{"tunnelId":"other.usw2"}}"#)).unwrap();
+        assert_eq!(setup.remote_id(), Some("abcd1234.euw"));
+    }
+
+    #[test]
+    fn create_without_an_id_fails() {
+        let mut setup = Setup::new(parse("3000").unwrap(), Visibility::Private, None);
+        setup.next(None).unwrap();
+        assert_eq!(setup.next(Some("{}")), Err("devtunnel created no tunnel id.".into()));
+        assert_eq!(setup.remote_id(), None);
+    }
+
+    #[test]
+    fn existing_tunnel_with_same_visibility_only_hosts() {
+        for v in [Visibility::Private, Visibility::Tenant, Visibility::Public] {
+            let setup = Setup::new(parse("3000").unwrap(), v, existing("x.euw", v));
+            assert_eq!(setup.remote_id(), Some("x.euw"));
+            assert_eq!(run_setup(setup, ""), ["HOST host x.euw --nologo"]);
+        }
+    }
+
+    #[test]
+    fn existing_tunnel_with_other_visibility_resets_access() {
+        let steps = |v, old| run_setup(Setup::new(parse("3000").unwrap(), v, existing("x.euw", old)), "");
+        assert_eq!(
+            steps(Visibility::Private, Visibility::Public),
+            ["access reset x.euw --nologo", "HOST host x.euw --nologo"]
+        );
+        assert_eq!(
+            steps(Visibility::Tenant, Visibility::Private),
+            ["access reset x.euw --nologo", "access create x.euw --tenant --nologo", "HOST host x.euw --nologo"]
+        );
+        assert_eq!(
+            steps(Visibility::Public, Visibility::Tenant),
+            ["access reset x.euw --nologo", "access create x.euw --anonymous --nologo", "HOST host x.euw --nologo"]
+        );
+    }
+
     #[test]
     fn signed_in_from_fixtures() {
         assert!(is_signed_in(USER));
@@ -415,7 +590,15 @@ mod tests {
 
     #[test]
     fn local_targets() {
-        for ok in ["5173", "localhost:3000", "127.0.0.1:80", "[::1]:8080", "https://localhost:8443"] {
+        for ok in [
+            "5173",
+            "localhost:3000",
+            "LOCALHOST:3000",
+            "http://LocalHost:80",
+            "127.0.0.1:80",
+            "[::1]:8080",
+            "https://localhost:8443",
+        ] {
             assert!(is_local(&parse(ok).unwrap()), "{ok}");
         }
         for bad in ["example.com:80", "192.168.1.5:3000", "http://localhost.evil.com", "0.0.0.0:80"] {

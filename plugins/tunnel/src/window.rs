@@ -44,6 +44,7 @@ mod tests {
     use super::*;
     use crate::provider::ProviderId;
     use crate::target::parse;
+    use crate::tunnel::Visibility;
 
     fn tunnel(id: &str, status: Status, url: Option<&str>) -> Tunnel {
         Tunnel {
@@ -52,13 +53,14 @@ mod tests {
             project: "/p".into(),
             target: parse("3000").unwrap(),
             provider: ProviderId::Cloudflare,
-            visibility: "Public",
+            visibility: Visibility::Public,
             status,
             url: url.map(String::from),
             error: None,
             output: vec![],
             run_lines: 0,
-            started_at_ms: 0,
+            keep_url: false,
+            devtunnel_id: None,
             from_window: true,
         }
     }

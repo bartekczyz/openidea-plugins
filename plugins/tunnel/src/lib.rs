@@ -16,15 +16,15 @@ mod tunnel;
 mod view;
 mod window;
 
-use crate::cloudflare::{CONFIG_DIRS, CONFIG_FILES, has_ingress_rules};
+use crate::cloudflare::{CONFIG_DIRS, CONFIG_FILES, Cloudflare, has_ingress_rules};
 use crate::failure::{Failure, classify};
 use crate::host_child::HostChild;
 use crate::notify::Message;
 use crate::provider::{ProviderId, provider};
-use crate::supervisor::{Change, Supervisor, TunnelProcess};
+use crate::supervisor::{Change, NewTunnel, Supervisor, TunnelProcess};
 use crate::target::Target;
 use crate::timer::{is_poll_timer, poll_timer_id, root_hash, timer_tunnel};
-use crate::tunnel::Tunnel;
+use crate::tunnel::{Tunnel, Visibility};
 use crate::view::VIEW;
 use openidea_plugin::host::{self, Command};
 use openidea_plugin::{Context, Error, Event, EventKind, Invocation, Plugin, Project, register_plugin};
@@ -130,7 +130,16 @@ impl TunnelPlugin {
     ) -> Result<String, Error> {
         self.reap_at_limit(ctx);
         let now = (self.clock)();
-        let started = self.supervisor.start(root, target, provider_id, true, now, |command| spawn(project, command));
+        let new = NewTunnel {
+            project: root.to_string(),
+            target: target.clone(),
+            provider: provider_id,
+            visibility: Visibility::Public,
+            keep_url: false,
+            from_window: true,
+        };
+        let launch = Cloudflare.launch(&target);
+        let started = self.supervisor.start(new, launch, now, |command| spawn(project, command));
         self.note_availability(provider_id, started.as_ref().err());
         let id = started?;
         self.schedule_poll(root, &id)?;
@@ -145,10 +154,11 @@ impl TunnelPlugin {
             return Err(Error::Invalid(messages::NOT_RETRYABLE.into()));
         }
         let (root, label, provider_id) = (tunnel.project.clone(), tunnel.target.label(), tunnel.provider);
+        let launch = Cloudflare.launch(&tunnel.target);
         let project = project_for(&root, ctx).ok_or_else(no_tunnel)?;
         self.reap_at_limit(ctx);
         let now = (self.clock)();
-        let started = self.supervisor.retry(id, now, |command| spawn(&project, command));
+        let started = self.supervisor.retry(id, launch, now, |command| spawn(&project, command));
         self.note_availability(provider_id, started.as_ref().err());
         match started {
             Ok(id) => self.keep_polling(Some(&project), &root, &id),
@@ -272,7 +282,13 @@ impl TunnelPlugin {
 
     /// Reads a tunnel's child and announces what changed. Whether it still runs.
     fn poll_tunnel(&mut self, id: &str, ctx: &Invocation) -> bool {
-        let changes = self.supervisor.tick_tunnel(id, (self.clock)());
+        let Some(root) = self.supervisor.tunnel(id).map(|t| t.project.clone()) else { return false };
+        // A setup step's successor runs in the tunnel's project, which must still be open.
+        let spawn_next = |command: &Command| {
+            let project = project_for(&root, ctx).ok_or_else(|| Error::Invalid(messages::NO_PROJECT.into()))?;
+            spawn(&project, command)
+        };
+        let changes = self.supervisor.tick_tunnel(id, (self.clock)(), spawn_next);
         for change in &changes {
             self.announce(change, ctx);
         }
@@ -289,12 +305,13 @@ impl TunnelPlugin {
     }
 
     fn announce(&self, change: &Change, ctx: &Invocation) {
-        let (Change::Live { id } | Change::Failed { id }) = change;
+        let (Change::Live { id } | Change::Failed { id } | Change::Created { id }) = change;
         let Some(tunnel) = self.supervisor.tunnel(id) else { return };
         let Some(project) = project_for(&tunnel.project, ctx) else { return };
         match change {
             Change::Live { id } => self.announce_live(&project, id),
             Change::Failed { id } => self.announce_failed(&project, id),
+            Change::Created { .. } => {}
         }
     }
 

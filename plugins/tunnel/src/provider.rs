@@ -2,6 +2,7 @@
 
 use crate::messages::PUBLIC_LINK_NOTE;
 use crate::tunnel::Visibility;
+use openidea_plugin::host::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderId {
@@ -42,8 +43,6 @@ pub trait Provider {
     fn id(&self) -> ProviderId;
     /// What the window calls it.
     fn name(&self) -> &'static str;
-    /// Who can open a link by default, as the window labels it.
-    fn visibility(&self) -> &'static str;
     /// The CLI, as in the `process:<program>` capability.
     fn program(&self) -> &'static str;
     fn install_url(&self) -> &'static str;
@@ -61,6 +60,33 @@ pub trait Provider {
     #[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
     fn local_only(&self) -> bool {
         false
+    }
+}
+
+/// One program a tunnel runs: setup runs to exit 0, host runs until stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Setup(Command),
+    Host(Command),
+}
+
+/// The programs that bring a tunnel up, one step at a time.
+pub trait Launch {
+    /// The first step (`None`), or the one after a setup step that exited 0 with this stdout.
+    /// `Err` fails the tunnel with that reason.
+    fn next(&mut self, setup_stdout: Option<&str>) -> Result<Step, String>;
+    /// The provider's id for the tunnel, once known.
+    fn remote_id(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// A launch with no setup: just the host command.
+pub struct HostOnly(pub Command);
+
+impl Launch for HostOnly {
+    fn next(&mut self, _setup_stdout: Option<&str>) -> Result<Step, String> {
+        Ok(Step::Host(self.0.clone()))
     }
 }
 
@@ -97,7 +123,7 @@ mod tests {
     #[test]
     fn cloudflare_names_and_visibility() {
         let p = provider(ProviderId::Cloudflare);
-        assert_eq!((p.name(), p.visibility()), ("Cloudflare", "Public"));
+        assert_eq!((p.name(), p.visibilities()[0].label()), ("Cloudflare", "Public"));
     }
 
     #[test]

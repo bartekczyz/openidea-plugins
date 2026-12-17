@@ -71,14 +71,15 @@ mod tests {
             project: "/p".into(),
             target: parse("5173").unwrap(),
             provider: ProviderId::Cloudflare,
-            visibility: "Public",
             status: Status::Live,
             url: Some("https://a.trycloudflare.com".into()),
             error: None,
             output: Vec::new(),
             run_lines: 0,
-            started_at_ms: 0,
             from_window: true,
+            visibility: Visibility::Public,
+            keep_url: false,
+            devtunnel_id: None,
         }
     }
 

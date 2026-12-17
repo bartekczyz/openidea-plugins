@@ -27,7 +27,10 @@ pub(crate) const DEVTUNNEL_PUBLIC_NOTE: &str =
     "Anyone with this link can open it. Visitors see a Dev Tunnels warning page on their first visit.";
 #[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
 const LOCAL_ONLY: &str = "Dev Tunnels can share only a port on this computer (localhost).";
-pub(crate) const NOT_AVAILABLE: &str = "Dev Tunnels sharing is not available yet.";
+pub(crate) const PRIVATE: (&str, &str) = ("Private", "Only you, after signing in");
+pub(crate) const TENANT: (&str, &str) = ("Tenant", "Your Microsoft Entra organization");
+pub(crate) const PUBLIC: (&str, &str) = ("Public", "Anyone with the link");
+pub(crate) const NO_TUNNEL_ID: &str = "devtunnel created no tunnel id.";
 
 pub(crate) const NOT_RETRYABLE: &str = "Only a stopped or failed tunnel can be started again.";
 
@@ -40,6 +43,10 @@ pub(crate) fn exited(program: &str, code: i32, last_line: Option<&str>) -> Strin
 
 pub(crate) fn no_url(program: &str, seconds: u64) -> String {
     format!("{program} printed no URL within {seconds} seconds.")
+}
+
+pub(crate) fn step_timeout(program: &str, seconds: u64) -> String {
+    format!("{program} did not finish setting up the tunnel within {seconds} seconds.")
 }
 
 pub(crate) fn poll_failed(program: &str, error: &str) -> String {
