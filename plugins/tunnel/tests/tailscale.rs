@@ -281,3 +281,43 @@ fn a_port_a_new_tunnel_serves_is_not_reported() {
     ide.fire(VERIFY);
     assert!(warnings(&ide).is_empty());
 }
+
+fn update(ide: &mut Ide, id: &str, fields: &str) {
+    ide.send(&format!(r#"{{"op":"update","id":"{id}",{fields}}}"#)).unwrap();
+}
+
+#[test]
+fn keeping_the_url_of_a_running_tunnel_keeps_its_port() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "tailnet", "new"]).unwrap();
+    ide.forward_with(&["3001", "tailscale", "tailnet", "new"]).unwrap();
+    update(&mut ide, "t2", r#""keepUrl":true"#);
+    assert_eq!(kept_port(&ide, "http://localhost:3001").as_deref(), Some("8443"));
+
+    update(&mut ide, "t2", r#""keepUrl":false"#);
+    assert_eq!(kept_port(&ide, "http://localhost:3001"), None);
+    // A stopped tunnel holds no port to keep.
+    ide.run("stop", Some("t1")).unwrap();
+    update(&mut ide, "t1", r#""keepUrl":true"#);
+    assert_eq!(kept_port(&ide, "http://localhost:3000"), None);
+}
+
+#[test]
+fn an_edit_to_public_moves_a_tunnel_to_a_funnel_port() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "tailnet", "new"]).unwrap();
+    ide.forward_with(&["3001", "tailscale", "tailnet", "new"]).unwrap();
+    ide.forward_with(&["3002", "tailscale", "tailnet", "new"]).unwrap();
+    ide.forward_with(&["3003", "tailscale", "tailnet", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3003").as_deref(), Some("8444"));
+    // Every Funnel port is taken: the restart is refused and the tunnel ends failed.
+    update(&mut ide, "t4", r#""visibility":"Public""#);
+    assert_eq!(ide.last_state()["tunnels"][3]["status"], "failed");
+    assert_eq!(ide.errors().last().unwrap().notification.body, FUNNEL_FULL);
+
+    ide.run("stop", Some("t1")).unwrap();
+    ide.run("retry", Some("t4")).unwrap();
+    assert_eq!(ide.last_state()["tunnels"][3]["status"], "starting");
+    // 8444 is no Funnel port: the kept one is now 443.
+    assert_eq!(kept_port(&ide, "http://localhost:3003").as_deref(), Some("443"));
+}

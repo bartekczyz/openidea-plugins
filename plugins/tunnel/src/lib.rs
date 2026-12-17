@@ -240,7 +240,7 @@ impl TunnelPlugin {
         self.reap_at_limit(ctx);
         let Some(t) = self.supervisor.tunnel(id) else { return };
         let (target, provider_id) = (t.target.clone(), t.provider);
-        let launch = self.launch(root, &target, provider_id, t.visibility, t.keep_url);
+        let launch = self.launch(root, &target, provider_id, t.visibility, t.keep_url, &[]);
         let program = provider(provider_id).program();
         let spawn = |command: &Command| spawn(project, command);
         let restarted = self.supervisor.restart(id, launch, (self.clock)(), spawn, |e| classify(e, program));
@@ -257,11 +257,21 @@ impl TunnelPlugin {
         }
     }
 
-    /// After an edit of a Dev Tunnel: its stored tunnel takes the keep-URL setting, and one
-    /// no longer kept is deleted when the tunnel does not run (a running one is when it stops).
+    /// After an edit of the keep-URL setting. A Dev Tunnel's stored tunnel takes it, and one no
+    /// longer kept is deleted when the tunnel does not run (a running one is when it stops). An
+    /// active Tailscale tunnel now kept keeps the port it has; one no longer kept frees its port.
     fn edited_keep(&mut self, id: &str, project: &Project) {
-        let Some(t) = self.supervisor.tunnel(id).filter(|t| t.provider == ProviderId::DevTunnels) else { return };
-        let Some(remote) = t.devtunnel_id.as_deref() else { return };
+        let Some(t) = self.supervisor.tunnel(id) else { return };
+        if t.provider == ProviderId::Tailscale {
+            let origin = t.target.origin();
+            match (t.keep_url, t.https_port.filter(|_| t.is_active())) {
+                (true, Some(port)) => store::save_port(&t.project, &origin, port),
+                (true, None) => {}
+                (false, _) => store::forget_port(&t.project, &origin),
+            }
+            return;
+        }
+        let Some(remote) = t.devtunnel_id.as_deref().filter(|_| t.provider == ProviderId::DevTunnels) else { return };
         if store::set_keep(&t.project, remote, t.keep_url) && !self.supervisor.is_running(id) {
             self.delete_remote(id, Some(project));
         }

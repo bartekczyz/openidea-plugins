@@ -148,6 +148,11 @@ pub fn kept_port(root: &str, origin: &str) -> Option<u16> {
     stored_port(&port_key(root, origin))
 }
 
+/// Forgets the HTTPS port of `root`'s tunnel to `origin`: it is no longer kept.
+pub fn forget_port(root: &str, origin: &str) {
+    let _ = storage::delete(&port_key(root, origin));
+}
+
 /// The HTTPS ports every project's other kept Tailscale tunnels keep: all but `root`'s to `origin`.
 pub fn other_kept_ports(root: &str, origin: &str) -> Vec<u16> {
     let own = port_key(root, origin);
@@ -194,6 +199,8 @@ mod tests {
         ports.sort_unstable();
         assert_eq!(ports, [8443, 10000]);
         assert_eq!(kept_port("/a", "http://localhost:3000"), Some(443));
+        forget_port("/a", "http://localhost:3000");
+        assert_eq!(kept_port("/a", "http://localhost:3000"), None);
     }
 
     #[test]
