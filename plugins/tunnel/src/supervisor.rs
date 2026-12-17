@@ -4,6 +4,7 @@ use crate::edit::{self, Edit};
 use crate::failure::{Failure, classify};
 use crate::messages;
 use crate::provider::{Launch, ProviderId, Step, Stream, provider};
+use crate::saved::Restored;
 use crate::target::Target;
 use crate::tunnel::{SETUP_TIMEOUT_MS, Status, Tunnel, URL_TIMEOUT_MS, Visibility};
 use openidea_plugin::Error;
@@ -12,8 +13,6 @@ use std::collections::HashMap;
 
 /// At most this many children run at once (the host's limit per plugin).
 pub const MAX_RUNNING: usize = 8;
-/// Failed and stopped tunnels kept per project.
-const KEPT_TERMINAL: usize = 20;
 /// The most stdout of one setup step kept for the next step.
 const MAX_SETUP_STDOUT: usize = 64 * 1024;
 
@@ -95,7 +94,6 @@ impl Supervisor {
         let running = Running::launch(launch, now_ms, spawn)?;
         self.next_id += 1;
         let id = format!("t{}", self.next_id);
-        self.prune(&new.project);
         self.tunnels.push(Tunnel {
             id: id.clone(),
             name: new.target.label(),
@@ -241,6 +239,45 @@ impl Supervisor {
         self.tunnels.len() != before
     }
 
+    /// Adds a stopped tunnel of `project` restored from storage; its id.
+    // Used by the plugin in the next commit.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn restore(&mut self, project: &str, r: Restored) -> String {
+        self.next_id += 1;
+        let id = format!("t{}", self.next_id);
+        self.tunnels.push(Tunnel {
+            id: id.clone(),
+            name: r.name,
+            project: project.to_string(),
+            target: r.target,
+            provider: r.provider,
+            status: Status::Stopped,
+            url: None,
+            error: None,
+            fixes: Vec::new(),
+            output: Vec::new(),
+            run_lines: 0,
+            output_seq: 0,
+            auto_start: r.auto_start,
+            from_window: false,
+            visibility: r.visibility,
+            keep_url: r.keep_url,
+            devtunnel_id: r.devtunnel_id,
+            https_port: r.https_port,
+        });
+        id
+    }
+
+    /// Forgets every tunnel of `project`, killing their children first.
+    // Used by the plugin in the next commit.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn remove_project(&mut self, project: &str) {
+        let ids: Vec<String> = self.tunnels_of(project).map(|t| t.id.clone()).collect();
+        for id in ids {
+            self.remove(&id);
+        }
+    }
+
     /// The ids of every running tunnel, oldest first.
     pub fn all_running_ids(&self) -> Vec<String> {
         let running = |t: &&Tunnel| self.children.contains_key(&t.id);
@@ -250,17 +287,6 @@ impl Supervisor {
     fn running_ids(&self, project: &str) -> Vec<String> {
         let owned = |t: &&Tunnel| t.project == project && self.children.contains_key(&t.id);
         self.tunnels.iter().filter(owned).map(|t| t.id.clone()).collect()
-    }
-
-    /// Drops the oldest finished tunnels of a project beyond `KEPT_TERMINAL`.
-    fn prune(&mut self, project: &str) {
-        let finished = |t: &Tunnel| t.project == project && !t.is_active();
-        let mut excess = self.tunnels.iter().filter(|t| finished(t)).count().saturating_sub(KEPT_TERMINAL);
-        self.tunnels.retain(|t| {
-            let drop = excess > 0 && finished(t);
-            excess -= usize::from(drop);
-            !drop
-        });
     }
 }
 
@@ -891,24 +917,56 @@ mod tests {
         assert_eq!((t.name.as_str(), t.visibility), ("localhost:3000", Visibility::Public));
     }
 
+    fn restored(target: &str) -> Restored {
+        Restored {
+            name: "web".into(),
+            target: parse(target).unwrap(),
+            provider: ProviderId::DevTunnels,
+            visibility: Visibility::Tenant,
+            keep_url: true,
+            auto_start: true,
+            devtunnel_id: Some("abcd.euw".into()),
+            https_port: None,
+        }
+    }
+
     #[test]
-    fn finished_tunnels_are_pruned_per_project() {
+    fn restore_adds_a_stopped_tunnel_with_the_saved_config() {
         let mut sup = Supervisor::default();
-        let (keep, _) = start_in(&mut sup, "/other", vec![], 0);
-        sup.stop(&keep);
-        let mut first = String::new();
-        for i in 0..KEPT_TERMINAL + 3 {
+        let (first, _) = start_in(&mut sup, "/p", vec![], 0);
+        let id = sup.restore("/p", restored("3001"));
+        assert_eq!((first.as_str(), id.as_str()), ("t1", "t2"));
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!((t.status, t.name.as_str(), t.project.as_str()), (Status::Stopped, "web", "/p"));
+        assert_eq!((t.visibility, t.keep_url, t.auto_start, t.from_window), (Visibility::Tenant, true, true, false));
+        assert_eq!((t.devtunnel_id.as_deref(), t.url.as_deref(), t.target.port), (Some("abcd.euw"), None, 3001));
+        assert!(!sup.is_running(&id));
+        assert_eq!(sup.running_count(), 1);
+    }
+
+    #[test]
+    fn remove_project_forgets_only_that_projects_tunnels_and_kills_children() {
+        let mut sup = Supervisor::default();
+        let (running, handles) = start_in(&mut sup, "/p", vec![], 0);
+        let restored_id = sup.restore("/p", restored("3001"));
+        let (other, other_handles) = start_in(&mut sup, "/q", vec![], 0);
+        sup.remove_project("/p");
+        assert!(handles.killed.get() && !other_handles.killed.get());
+        assert!(sup.tunnel(&running).is_none() && sup.tunnel(&restored_id).is_none());
+        assert_eq!(status(&sup, &other), Status::Starting);
+        assert_eq!(sup.running_count(), 1);
+        sup.remove_project("/none");
+    }
+
+    #[test]
+    fn finished_tunnels_are_all_kept() {
+        let mut sup = Supervisor::default();
+        for _ in 0..30 {
             let (id, _) = start_in(&mut sup, "/p", vec![], 0);
             sup.stop(&id);
-            if i == 0 {
-                first = id;
-            }
         }
-        let (live, _) = start_in(&mut sup, "/p", vec![], 0);
-        assert!(sup.tunnel(&first).is_none());
-        assert_eq!(sup.tunnels_of("/p").filter(|t| t.status == Status::Stopped).count(), KEPT_TERMINAL);
-        assert_eq!(status(&sup, &live), Status::Starting);
-        assert_eq!(status(&sup, &keep), Status::Stopped);
+        start_in(&mut sup, "/p", vec![], 0);
+        assert_eq!(sup.tunnels_of("/p").filter(|t| t.status == Status::Stopped).count(), 30);
     }
 
     // Multi-step launches, driven by the real Dev Tunnels setup.
