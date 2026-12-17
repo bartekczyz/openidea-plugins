@@ -1,7 +1,7 @@
 id = "bartek.tunnel"
 name = "Tunnel"
 version = "0.1.0"
-description = "Shares a local port or URL with a public link through a tunnel CLI. Cloudflare quick tunnels for now."
+description = "Port forwarding for localhost: forward a local port (or a local URL) through a secure tunnel and get a public HTTPS link to share. Show a dev server to a teammate, test a webhook or open your app on a phone, ngrok-style, without leaving the IDE. Uses Cloudflare Tunnel quick tunnels (cloudflared, free, no account): run \"Forward a Port...\", enter 3000 or localhost:5173, and the trycloudflare.com link is copied to your clipboard."
 authors = ["Bartek Czyż"]
 license = "Apache-2.0"
 homepage = "https://github.com/bartekczyz/openidea-plugins/tree/main/plugins/tunnel"
