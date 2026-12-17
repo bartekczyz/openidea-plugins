@@ -1,0 +1,170 @@
+//! Cloudflare quick tunnels through `cloudflared`.
+
+use crate::provider::{Provider, ProviderId, Stream};
+use crate::target::Target;
+use openidea_plugin::host::Command;
+
+pub struct Cloudflare;
+
+const HOST_SUFFIX: &str = ".trycloudflare.com";
+
+/// Where `cloudflared` looks for its config.
+pub const CONFIG_DIRS: [&str; 5] =
+    ["~/.cloudflared", "~/.cloudflare-warp", "~/cloudflare-warp", "/etc/cloudflared", "/usr/local/etc/cloudflared"];
+pub const CONFIG_FILES: [&str; 2] = ["config.yml", "config.yaml"];
+
+impl Provider for Cloudflare {
+    fn id(&self) -> ProviderId {
+        ProviderId::Cloudflare
+    }
+
+    fn program(&self) -> &'static str {
+        "cloudflared"
+    }
+
+    fn install_url(&self) -> &'static str {
+        "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+    }
+
+    fn command(&self, target: &Target) -> Command {
+        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
+    }
+
+    fn url_stream(&self) -> Stream {
+        Stream::Stderr
+    }
+
+    fn parse_url(&self, line: &str) -> Option<String> {
+        line.trim().match_indices("https://").find_map(|(i, m)| quick_tunnel_url(&line.trim()[i + m.len()..]))
+    }
+}
+
+/// `<label>.trycloudflare.com` at the start of `s`, as an https URL.
+fn quick_tunnel_url(s: &str) -> Option<String> {
+    let label_len = s.bytes().take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-').count();
+    let (label, rest) = s.split_at(label_len);
+    let after = rest.strip_prefix(HOST_SUFFIX)?;
+    let continues = after.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    (!label.is_empty() && !continues).then(|| format!("https://{label}{HOST_SUFFIX}"))
+}
+
+/// Whether a cloudflared config defines `ingress:` rules (a top-level key).
+pub fn has_ingress_rules(yaml: &str) -> bool {
+    yaml.lines().any(|line| {
+        let content = line.split('#').next().unwrap_or("");
+        content.strip_prefix("ingress:").is_some_and(|rest| rest.trim().is_empty())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::target::parse;
+
+    const FIXTURE: &str = include_str!("../tests/fixtures/cloudflared-quick-tunnel.stderr");
+
+    fn url(line: &str) -> Option<String> {
+        Cloudflare.parse_url(line)
+    }
+
+    #[test]
+    fn command_line() {
+        let c = Cloudflare.command(&parse("5173").unwrap());
+        assert_eq!(c.program, "cloudflared");
+        assert_eq!(c.args, ["tunnel", "--no-autoupdate", "--url", "http://localhost:5173"]);
+        assert!(c.env.is_empty());
+    }
+
+    #[test]
+    fn command_line_for_https_target() {
+        let c = Cloudflare.command(&parse("https://host:8443").unwrap());
+        assert_eq!(c.args[3], "https://host:8443");
+    }
+
+    #[test]
+    fn metadata() {
+        assert_eq!(Cloudflare.id(), ProviderId::Cloudflare);
+        assert_eq!(Cloudflare.url_stream(), Stream::Stderr);
+        assert!(Cloudflare.install_url().starts_with("https://developers.cloudflare.com/"));
+    }
+
+    #[test]
+    fn fixture_yields_the_tunnel_url_only() {
+        let urls: Vec<String> = FIXTURE.lines().filter_map(url).collect();
+        assert_eq!(urls, ["https://seasonal-deck-organisms-sf.trycloudflare.com"]);
+        for noise in ["website-terms", "developers.cloudflare.com", "Requesting new quick Tunnel"] {
+            let line = FIXTURE.lines().find(|l| l.contains(noise)).unwrap();
+            assert_eq!(url(line), None, "{noise}");
+        }
+    }
+
+    #[test]
+    fn parses_url_in_a_box_line() {
+        let line = "2026-12-17T10:00:01Z INF |  https://abc-123.trycloudflare.com      |";
+        assert_eq!(url(line).as_deref(), Some("https://abc-123.trycloudflare.com"));
+        assert_eq!(url("  https://a.trycloudflare.com  ").as_deref(), Some("https://a.trycloudflare.com"));
+    }
+
+    #[test]
+    fn finds_a_later_url_on_the_line() {
+        let line = "see https://example.com then https://x1.trycloudflare.com";
+        assert_eq!(url(line).as_deref(), Some("https://x1.trycloudflare.com"));
+    }
+
+    #[test]
+    fn ignores_a_path_or_port_after_the_host() {
+        assert_eq!(url("https://a-b.trycloudflare.com/path").as_deref(), Some("https://a-b.trycloudflare.com"));
+        assert_eq!(url("https://a-b.trycloudflare.com:443").as_deref(), Some("https://a-b.trycloudflare.com"));
+    }
+
+    #[test]
+    fn refuses_lookalike_hosts() {
+        for bad in [
+            "https://api.trycloudflare.com.evil.com",
+            "https://a.b.trycloudflare.com",
+            "https://a.trycloudflare.com.",
+            "https://a.trycloudflare.comx",
+            "https://a.trycloudflare.com-x",
+            "https://.trycloudflare.com",
+            "https://trycloudflare.com",
+            "https://A.trycloudflare.com",
+            "http://a.trycloudflare.com",
+            "a.trycloudflare.com",
+            "",
+        ] {
+            assert_eq!(url(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ingress_at_column_zero() {
+        assert!(has_ingress_rules("tunnel: abc\ningress:\n  - service: http_status:404\n"));
+        assert!(has_ingress_rules("ingress:   \n"));
+        assert!(has_ingress_rules("ingress: # rules\n  - service: x"));
+    }
+
+    #[test]
+    fn ingress_commented_out() {
+        assert!(!has_ingress_rules("# ingress:\n  # ingress:\n"));
+    }
+
+    #[test]
+    fn ingress_nested_is_not_a_rule_list() {
+        assert!(!has_ingress_rules("warp-routing:\n  ingress:\n"));
+        assert!(!has_ingress_rules(" ingress:\n"));
+    }
+
+    #[test]
+    fn ingress_absent() {
+        assert!(!has_ingress_rules(""));
+        assert!(!has_ingress_rules("tunnel: abc\ncredentials-file: /x.json\n"));
+        assert!(!has_ingress_rules("ingress: inline\n"));
+        assert!(!has_ingress_rules("ingresses:\n"));
+    }
+
+    #[test]
+    fn config_locations() {
+        assert_eq!(CONFIG_DIRS.len(), 5);
+        assert_eq!(CONFIG_FILES, ["config.yml", "config.yaml"]);
+    }
+}

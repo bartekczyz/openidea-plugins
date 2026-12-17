@@ -1,0 +1,80 @@
+//! Every user-facing string of the plugin. Ellipses are plain ASCII.
+
+pub const INVALID_TARGET: &str = "Enter a port (1–65535), host:port or an http(s) URL.";
+pub const TOO_MANY: &str = "At most 8 tunnels can run at once. Stop one first.";
+
+pub(crate) fn untrusted(program: &str) -> String {
+    format!("This project is not trusted, so {program} can't run. Trust the project and try again.")
+}
+
+pub(crate) fn not_allowed(program: &str) -> String {
+    format!(
+        "{program} is not allowed, or it changed since you allowed it (for example after an upgrade). Allow it again in the plugin's permissions."
+    )
+}
+
+pub(crate) fn not_found(program: &str) -> String {
+    format!(
+        "{program} was not found when its permission was allowed. Install it, then clear and select its permission again in Settings › Plugins."
+    )
+}
+
+pub(crate) const PUBLIC_LINK_NOTE: &str = "Anyone with this link can open it.";
+
+pub(crate) const NOT_RETRYABLE: &str = "Only a stopped or failed tunnel can be started again.";
+
+pub(crate) fn exited(program: &str, code: i32, last_line: Option<&str>) -> String {
+    match last_line {
+        Some(line) => format!("{program} exited with code {code}: {line}"),
+        None => format!("{program} exited with code {code}"),
+    }
+}
+
+pub(crate) fn no_url(program: &str, seconds: u64) -> String {
+    format!("{program} printed no URL within {seconds} seconds.")
+}
+
+pub(crate) fn poll_failed(program: &str, error: &str) -> String {
+    format!("{program} stopped: {error}")
+}
+
+pub(crate) const NO_PROJECT: &str = "Open a project to share a port.";
+pub(crate) const TARGET_PROMPT: &str = "Port or URL to share";
+pub const NO_TUNNEL: &str = "That tunnel is no longer running.";
+const NO_TUNNELS: &str = "No tunnels are running.";
+
+pub(crate) const COPY_LINK: &str = "Copy Link";
+pub(crate) const OPEN_IN_BROWSER: &str = "Open in Browser";
+pub(crate) const RETRY: &str = "Retry";
+pub(crate) const OPEN_PERMISSIONS: &str = "Open Permissions";
+
+pub(crate) const CONFIG_WARNING_TITLE: &str = "cloudflared config may override this tunnel";
+
+pub(crate) fn config_warning(path: &str) -> String {
+    format!("{path} has ingress rules, which override --url: visitors may get 404s.")
+}
+
+pub(crate) fn shared(label: &str) -> String {
+    format!("{label} is shared")
+}
+
+pub(crate) fn live_body(url: &str, visibility_note: &str, copied: bool) -> String {
+    let copied = if copied { "\nLink copied to the clipboard." } else { "" };
+    format!("{url}\n{visibility_note}{copied}")
+}
+
+pub(crate) fn share_failed(label: &str) -> String {
+    format!("Couldn't share {label}")
+}
+
+pub(crate) fn install(program: &str) -> String {
+    format!("Install {program}")
+}
+
+pub(crate) fn stopped(count: usize) -> String {
+    match count {
+        0 => NO_TUNNELS.into(),
+        1 => "Stopped 1 tunnel.".into(),
+        n => format!("Stopped {n} tunnels."),
+    }
+}

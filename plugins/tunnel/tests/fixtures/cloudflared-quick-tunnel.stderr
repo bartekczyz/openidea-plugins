@@ -1,0 +1,11 @@
+2026-12-17T10:00:00Z INF Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment and try it out. However, be aware that these account-less Tunnels have no uptime guarantee, are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels for violations of such terms. If you intend to use Tunnels in production you should use a pre-created named tunnel by following: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks
+2026-12-17T10:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...
+2026-12-17T10:00:01Z INF +--------------------------------------------------------------------------------------------+
+2026-12-17T10:00:01Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
+2026-12-17T10:00:01Z INF |  https://seasonal-deck-organisms-sf.trycloudflare.com                                      |
+2026-12-17T10:00:01Z INF +--------------------------------------------------------------------------------------------+
+2026-12-17T10:00:01Z INF Cannot determine default configuration path. No file [config.yml config.yaml] in [~/.cloudflared ~/.cloudflare-warp ~/cloudflare-warp /etc/cloudflared /usr/local/etc/cloudflared]
+2026-12-17T10:00:01Z INF Version 2026.11.0 (Checksum 0000000000000000000000000000000000000000000000000000000000000000)
+2026-12-17T10:00:01Z INF GOOS: darwin, GOVersion: go1.24.0, GoArch: arm64
+2026-12-17T10:00:01Z INF Settings: map[ha-connections:1 no-autoupdate:true protocol:quic url:http://localhost:5173]
+2026-12-17T10:00:02Z INF Registered tunnel connection connIndex=0 connection=00000000-0000-0000-0000-000000000000 event=0 ip=198.41.192.7 location=ams01 protocol=quic
