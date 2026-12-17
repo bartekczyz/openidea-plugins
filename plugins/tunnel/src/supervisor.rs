@@ -887,7 +887,7 @@ mod tests {
     fn existing_tunnel_is_known_from_the_start_and_not_reported_as_created() {
         let sp = Spawner::new(vec![vec![chunk(&format!("{DT_URL_LINE}\n"), "", None)]]);
         let mut sup = Supervisor::default();
-        let existing = Some(Existing { id: "abcd1234.euw".into(), visibility: Visibility::Private });
+        let existing = Some(Existing { id: "abcd1234.euw".into(), visibility: Some(Visibility::Private) });
         let id = start_devtunnel(&mut sup, Visibility::Private, existing, &sp);
         assert_eq!(sup.tunnel(&id).unwrap().devtunnel_id.as_deref(), Some("abcd1234.euw"));
         assert_eq!(tick_dt(&mut sup, &id, 1, &sp), vec![Change::Live { id }]);
@@ -984,7 +984,7 @@ mod tests {
         let launch = Box::new(Setup::new(new.target.clone(), Visibility::Tenant, None));
         let id = sup.start(new, launch, 0, |c| sp.spawn(c)).unwrap();
         tick_dt(&mut sup, &id, 1, &sp);
-        let existing = Some(Existing { id: "x.euw".into(), visibility: Visibility::Tenant });
+        let existing = Some(Existing { id: "x.euw".into(), visibility: Some(Visibility::Tenant) });
         let launch = Box::new(Setup::new(parse("5173").unwrap(), Visibility::Tenant, existing));
         let new_id = sup.retry(&id, launch, 2, |c| sp.spawn(c)).unwrap();
         let t = sup.tunnel(&new_id).unwrap();

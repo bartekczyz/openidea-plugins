@@ -1,5 +1,10 @@
 //! The Dev Tunnels tunnels the plugin created, in storage:
-//! `devtunnel:<root hash>:<tunnel id>` -> `<visibility>\t<keep 0|1>\t<target origin>`.
+//! `devtunnel:<root hash>:<tunnel id>` ->
+//! `<visibility|unknown>\t<keep 0|1>\t<ready 0|1>\t<target origin>`.
+//!
+//! The visibility is `unknown` while an access change may have stopped halfway (it is known
+//! again once the tunnel is live). A tunnel is ready once it went live: only a kept, ready
+//! tunnel is reused, and any other one is deleted.
 
 use crate::devtunnel::Existing;
 use crate::timer::root_hash;
@@ -7,12 +12,21 @@ use crate::tunnel::{Tunnel, Visibility};
 use openidea_plugin::host::storage;
 
 const PREFIX: &str = "devtunnel:";
+const UNKNOWN: &str = "unknown";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
-    pub visibility: Visibility,
+    pub visibility: Option<Visibility>,
     pub keep: bool,
+    pub ready: bool,
     pub origin: String,
+}
+
+impl Record {
+    /// Whether the tunnel outlives its runs.
+    fn kept(&self) -> bool {
+        self.keep && self.ready
+    }
 }
 
 pub fn key(root: &str, id: &str) -> String {
@@ -26,63 +40,93 @@ pub fn id_of(key: &str) -> Option<&str> {
 }
 
 fn encode(r: &Record) -> String {
-    format!("{}\t{}\t{}", r.visibility.as_str(), u8::from(r.keep), r.origin)
+    let visibility = r.visibility.map_or(UNKNOWN, Visibility::as_str);
+    format!("{visibility}\t{}\t{}\t{}", u8::from(r.keep), u8::from(r.ready), r.origin)
+}
+
+fn flag(field: &str) -> Option<bool> {
+    match field {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
 }
 
 fn decode(value: &str) -> Option<Record> {
     let mut fields = value.split('\t');
-    let visibility = Visibility::parse(fields.next()?)?;
-    let keep = match fields.next()? {
-        "0" => false,
-        "1" => true,
-        _ => return None,
+    let visibility = match fields.next()? {
+        UNKNOWN => None,
+        v => Some(Visibility::parse(v)?),
     };
+    let keep = flag(fields.next()?)?;
+    let ready = flag(fields.next()?)?;
     let origin = fields.next()?.to_string();
-    fields.next().is_none().then_some(Record { visibility, keep, origin })
+    fields.next().is_none().then_some(Record { visibility, keep, ready, origin })
 }
 
 /// The first kept tunnel for `origin` among `records` that `in_use` says no running tunnel hosts.
-fn find_reusable(records: &[(String, Record)], origin: &str, in_use: impl Fn(&str) -> bool) -> Option<Existing> {
-    records.iter().find_map(|(key, r)| {
-        let id = id_of(key)?;
-        (r.keep && r.origin == origin && !in_use(id)).then(|| Existing { id: id.into(), visibility: r.visibility })
-    })
+fn find_reusable<'a>(
+    records: &'a [(String, Record)],
+    origin: &str,
+    in_use: impl Fn(&str) -> bool,
+) -> Option<&'a (String, Record)> {
+    records.iter().find(|(key, r)| r.kept() && r.origin == origin && id_of(key).is_some_and(|id| !in_use(id)))
+}
+
+fn read(key: &str) -> Option<Record> {
+    decode(&storage::get(key).ok()??)
+}
+
+fn write(key: &str, record: &Record) {
+    let _ = storage::set(key, &encode(record));
 }
 
 /// The records whose key starts with `prefix`; unreadable ones are skipped.
 fn records(prefix: &str) -> Vec<(String, Record)> {
     let keys = storage::keys(prefix).unwrap_or_default();
-    let read = |key: String| Some((key.clone(), decode(&storage::get(&key).ok()??)?));
-    keys.into_iter().filter_map(read).collect()
+    keys.into_iter().filter_map(|key| read(&key).map(|r| (key, r))).collect()
 }
 
-/// Saves the record of a tunnel that has a Dev Tunnels id, as having `visibility`.
-pub fn save(tunnel: &Tunnel, visibility: Visibility) {
+/// Saves the record of a tunnel that has a Dev Tunnels id: its access is `visibility` (`None`
+/// when unknown), and `ready` once it went live.
+pub fn save(tunnel: &Tunnel, visibility: Option<Visibility>, ready: bool) {
     let Some(id) = &tunnel.devtunnel_id else { return };
-    let record = Record { visibility, keep: tunnel.keep_url, origin: tunnel.target.origin() };
-    let _ = storage::set(&key(&tunnel.project, id), &encode(&record));
+    let record = Record { visibility, keep: tunnel.keep_url, ready, origin: tunnel.target.origin() };
+    write(&key(&tunnel.project, id), &record);
 }
 
 pub fn remove(key: &str) {
     let _ = storage::delete(key);
 }
 
-/// A kept tunnel of `root` for `origin` to host again.
-pub fn reusable(root: &str, origin: &str, in_use: impl Fn(&str) -> bool) -> Option<Existing> {
-    find_reusable(&records(&format!("{PREFIX}{}:", root_hash(root))), origin, in_use)
+/// Whether tunnel `id` of `root` is kept: one that is not is deleted when it ends.
+pub fn kept(root: &str, id: &str) -> bool {
+    read(&key(root, id)).is_some_and(|r| r.kept())
+}
+
+/// A kept tunnel of `root` for `origin` to host again as `visibility`. When its access
+/// changes, its visibility is unknown until it is live again: the change may stop halfway.
+pub fn reuse(root: &str, origin: &str, visibility: Visibility, in_use: impl Fn(&str) -> bool) -> Option<Existing> {
+    let records = records(&format!("{PREFIX}{}:", root_hash(root)));
+    let (key, record) = find_reusable(&records, origin, in_use)?;
+    if record.visibility != Some(visibility) {
+        write(key, &Record { visibility: None, ..record.clone() });
+    }
+    Some(Existing { id: id_of(key)?.into(), visibility: record.visibility })
 }
 
 /// The keys of every project's tunnels that are not kept.
-pub fn unkept() -> Vec<String> {
-    records(PREFIX).into_iter().filter(|(_, r)| !r.keep).map(|(key, _)| key).collect()
+pub fn leftovers() -> Vec<String> {
+    records(PREFIX).into_iter().filter(|(_, r)| !r.kept()).map(|(key, _)| key).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openidea_plugin::mock::MockHost;
 
-    fn record(visibility: Visibility, keep: bool, origin: &str) -> Record {
-        Record { visibility, keep, origin: origin.into() }
+    fn record(visibility: Option<Visibility>, keep: bool, ready: bool, origin: &str) -> Record {
+        Record { visibility, keep, ready, origin: origin.into() }
     }
 
     #[test]
@@ -104,41 +148,99 @@ mod tests {
     #[test]
     fn records_round_trip() {
         for r in [
-            record(Visibility::Private, false, "http://localhost:3000"),
-            record(Visibility::Tenant, true, "https://127.0.0.1:8443"),
-            record(Visibility::Public, true, "http://[::1]:80"),
+            record(Some(Visibility::Private), false, false, "http://localhost:3000"),
+            record(Some(Visibility::Tenant), true, true, "https://127.0.0.1:8443"),
+            record(Some(Visibility::Public), true, false, "http://[::1]:80"),
+            record(None, true, true, "http://localhost:3000"),
         ] {
             assert_eq!(decode(&encode(&r)), Some(r));
         }
         assert_eq!(
-            encode(&record(Visibility::Tenant, true, "http://localhost:5173")),
-            "tenant\t1\thttp://localhost:5173"
+            encode(&record(Some(Visibility::Tenant), true, false, "http://localhost:5173")),
+            "tenant\t1\t0\thttp://localhost:5173"
         );
+        assert_eq!(encode(&record(None, true, true, "http://localhost:5173")), "unknown\t1\t1\thttp://localhost:5173");
     }
 
     #[test]
     fn decode_refuses_malformed_values() {
-        for v in
-            ["", "private", "private\t1", "secret\t1\thttp://x", "public\tyes\thttp://x", "public\t1\thttp://x\textra"]
-        {
+        for v in [
+            "",
+            "private",
+            "private\t1",
+            "private\t1\thttp://x",
+            "secret\t1\t1\thttp://x",
+            "public\tyes\t1\thttp://x",
+            "public\t1\t2\thttp://x",
+            "public\t1\t1\thttp://x\textra",
+        ] {
             assert_eq!(decode(v), None, "{v:?}");
         }
+    }
+
+    #[test]
+    fn only_kept_tunnels_that_went_live_are_kept() {
+        let kept = |keep, ready| record(None, keep, ready, "http://x").kept();
+        assert!(kept(true, true));
+        assert!(!kept(true, false));
+        assert!(!kept(false, true));
+        assert!(!kept(false, false));
     }
 
     #[test]
     fn reuses_a_kept_tunnel_of_the_same_origin_not_in_use() {
         let k = |id: &str| key("/p", id);
         let records = vec![
-            (k("a.euw"), record(Visibility::Private, false, "http://localhost:3000")),
-            (k("b.euw"), record(Visibility::Tenant, true, "http://localhost:5173")),
-            (k("c.euw"), record(Visibility::Public, true, "http://localhost:3000")),
-            (k("d.euw"), record(Visibility::Private, true, "http://localhost:3000")),
+            (k("a.euw"), record(Some(Visibility::Private), false, true, "http://localhost:3000")),
+            (k("b.euw"), record(Some(Visibility::Tenant), true, true, "http://localhost:5173")),
+            (k("n.euw"), record(Some(Visibility::Private), true, false, "http://localhost:3000")),
+            (k("c.euw"), record(Some(Visibility::Public), true, true, "http://localhost:3000")),
+            (k("d.euw"), record(None, true, true, "http://localhost:3000")),
         ];
-        let found = find_reusable(&records, "http://localhost:3000", |_| false).unwrap();
-        assert_eq!((found.id.as_str(), found.visibility), ("c.euw", Visibility::Public));
-        let found = find_reusable(&records, "http://localhost:3000", |id| id == "c.euw").unwrap();
-        assert_eq!(found.id, "d.euw");
-        assert!(find_reusable(&records, "http://localhost:3000", |id| id != "a.euw").is_none());
+        let found = |in_use: &dyn Fn(&str) -> bool| {
+            find_reusable(&records, "http://localhost:3000", in_use).map(|(key, _)| id_of(key).unwrap())
+        };
+        assert_eq!(found(&|_| false), Some("c.euw"));
+        assert_eq!(found(&|id| id == "c.euw"), Some("d.euw"));
+        assert_eq!(found(&|id| id != "a.euw" && id != "n.euw"), None);
         assert!(find_reusable(&records, "https://localhost:3000", |_| false).is_none());
+    }
+
+    #[test]
+    fn reusing_with_other_access_forgets_the_visibility_until_live() {
+        let _host = MockHost::install().with_capabilities(&["storage"]);
+        let origin = "http://localhost:3000";
+        let k = key("/p", "x.euw");
+        write(&k, &record(Some(Visibility::Public), true, true, origin));
+
+        let same = reuse("/p", origin, Visibility::Public, |_| false).unwrap();
+        assert_eq!((same.id.as_str(), same.visibility), ("x.euw", Some(Visibility::Public)));
+        assert_eq!(read(&k), Some(record(Some(Visibility::Public), true, true, origin)));
+
+        let other = reuse("/p", origin, Visibility::Private, |_| false).unwrap();
+        assert_eq!(other.visibility, Some(Visibility::Public));
+        assert_eq!(read(&k), Some(record(None, true, true, origin)), "still ready");
+        assert!(kept("/p", "x.euw"));
+
+        // Unknown access is reset again, whatever is wanted.
+        assert_eq!(reuse("/p", origin, Visibility::Public, |_| false).unwrap().visibility, None);
+    }
+
+    #[test]
+    fn leftovers_are_the_tunnels_not_kept() {
+        let _host = MockHost::install().with_capabilities(&["storage"]);
+        let origin = "http://localhost:3000";
+        write(&key("/p", "kept.euw"), &record(Some(Visibility::Private), true, true, origin));
+        write(&key("/p", "new.euw"), &record(Some(Visibility::Private), false, false, origin));
+        write(&key("/q", "setup.euw"), &record(None, true, false, origin));
+        let _ = storage::set(&key("/q", "bad.euw"), "private\t1\thttp://x");
+        let mut left = leftovers();
+        left.sort();
+        let mut expected = vec![key("/p", "new.euw"), key("/q", "setup.euw")];
+        expected.sort();
+        assert_eq!(left, expected);
+        assert!(kept("/p", "kept.euw"));
+        assert!(!kept("/q", "setup.euw"));
+        assert!(!kept("/p", "missing.euw"), "no record");
     }
 }

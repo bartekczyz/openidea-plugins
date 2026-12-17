@@ -146,10 +146,17 @@ pub fn delete(id: &str) -> Command {
     devtunnel(&["delete", id, "--force"])
 }
 
+/// The access a new tunnel has once `create` ran, when it is known: tenant access is a later
+/// step that may not run.
+pub fn created_visibility(v: Visibility) -> Option<Visibility> {
+    (v != Visibility::Tenant).then_some(v)
+}
+
 /// A Dev Tunnels tunnel made earlier, to host again.
 pub struct Existing {
     pub id: String,
-    pub visibility: Visibility,
+    /// Its access, `None` when unknown.
+    pub visibility: Option<Visibility>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,12 +180,13 @@ pub struct Setup {
 
 impl Setup {
     /// A new public tunnel is created open to anonymous visitors, so it needs no access step.
+    /// An existing tunnel whose access is not known to be `visibility` has it reset and set.
     pub fn new(target: Target, visibility: Visibility, existing: Option<Existing>) -> Self {
         use Stage::*;
         let (id, todo) = match existing {
             None if visibility == Visibility::Tenant => (None, vec![Create, Port, Tenant]),
             None => (None, vec![Create, Port]),
-            Some(e) if e.visibility == visibility => (Some(e.id), vec![]),
+            Some(e) if e.visibility == Some(visibility) => (Some(e.id), vec![]),
             Some(e) => match visibility {
                 Visibility::Private => (Some(e.id), vec![Reset]),
                 Visibility::Tenant => (Some(e.id), vec![Reset, Tenant]),
@@ -438,7 +446,7 @@ mod tests {
         }
     }
 
-    fn existing(id: &str, visibility: Visibility) -> Option<Existing> {
+    fn existing(id: &str, visibility: Option<Visibility>) -> Option<Existing> {
         Some(Existing { id: id.into(), visibility })
     }
 
@@ -506,7 +514,7 @@ mod tests {
     #[test]
     fn existing_tunnel_with_same_visibility_only_hosts() {
         for v in [Visibility::Private, Visibility::Tenant, Visibility::Public] {
-            let setup = Setup::new(parse("3000").unwrap(), v, existing("x.euw", v));
+            let setup = Setup::new(parse("3000").unwrap(), v, existing("x.euw", Some(v)));
             assert_eq!(setup.remote_id(), Some("x.euw"));
             assert_eq!(run_setup(setup, ""), ["HOST host x.euw --nologo"]);
         }
@@ -516,15 +524,36 @@ mod tests {
     fn existing_tunnel_with_other_visibility_resets_access() {
         let steps = |v, old| run_setup(Setup::new(parse("3000").unwrap(), v, existing("x.euw", old)), "");
         assert_eq!(
-            steps(Visibility::Private, Visibility::Public),
+            steps(Visibility::Private, Some(Visibility::Public)),
             ["access reset x.euw --nologo", "HOST host x.euw --nologo"]
         );
         assert_eq!(
-            steps(Visibility::Tenant, Visibility::Private),
+            steps(Visibility::Tenant, Some(Visibility::Private)),
             ["access reset x.euw --nologo", "access create x.euw --tenant --nologo", "HOST host x.euw --nologo"]
         );
         assert_eq!(
-            steps(Visibility::Public, Visibility::Tenant),
+            steps(Visibility::Public, Some(Visibility::Tenant)),
+            ["access reset x.euw --nologo", "access create x.euw --anonymous --nologo", "HOST host x.euw --nologo"]
+        );
+    }
+
+    #[test]
+    fn created_tunnels_know_their_access_unless_a_step_follows() {
+        assert_eq!(created_visibility(Visibility::Private), Some(Visibility::Private));
+        assert_eq!(created_visibility(Visibility::Public), Some(Visibility::Public));
+        assert_eq!(created_visibility(Visibility::Tenant), None);
+    }
+
+    #[test]
+    fn existing_tunnel_with_unknown_access_resets_it() {
+        let steps = |v| run_setup(Setup::new(parse("3000").unwrap(), v, existing("x.euw", None)), "");
+        assert_eq!(steps(Visibility::Private), ["access reset x.euw --nologo", "HOST host x.euw --nologo"]);
+        assert_eq!(
+            steps(Visibility::Tenant),
+            ["access reset x.euw --nologo", "access create x.euw --tenant --nologo", "HOST host x.euw --nologo"]
+        );
+        assert_eq!(
+            steps(Visibility::Public),
             ["access reset x.euw --nologo", "access create x.euw --anonymous --nologo", "HOST host x.euw --nologo"]
         );
     }

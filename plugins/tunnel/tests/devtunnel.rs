@@ -124,11 +124,11 @@ fn record(id: &str, value: &str) -> String {
 #[test]
 fn activation_deletes_the_tunnels_not_kept() {
     let mut ide = ide(SIGNED_IN);
-    let kept = record("kept.euw", "private\t1\thttp://localhost:3000");
+    let kept = record("kept.euw", "private\t1\t1\thttp://localhost:3000");
     ide.restart();
     assert!(!ide.host.timers().contains_key(DELETE_TIMER), "kept tunnels stay");
 
-    let left = record("left.euw", "public\t0\thttp://localhost:5173");
+    let left = record("left.euw", "public\t0\t1\thttp://localhost:5173");
     ide.restart();
     assert_eq!(ide.host.timers().get(DELETE_TIMER), Some(&1000));
 
@@ -143,9 +143,42 @@ fn activation_deletes_the_tunnels_not_kept() {
 }
 
 #[test]
+fn activation_deletes_kept_tunnels_that_never_went_live() {
+    let mut ide = ide(SIGNED_IN);
+    record("setup.euw", "unknown\t1\t0\thttp://localhost:3000");
+    ide.restart();
+    assert_eq!(ide.host.timers().get(DELETE_TIMER), Some(&1000));
+}
+
+/// Stores a tunnel record of `ROOT` (the mock host must be installed).
+fn project_record(id: &str, value: &str) -> String {
+    // FNV-1a 64, as the plugin hashes roots.
+    let hash = ROOT.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let key = format!("devtunnel:{hash:016x}:{id}");
+    storage::set(&key, value).unwrap();
+    key
+}
+
+#[test]
+fn reusing_a_kept_tunnel_with_other_access_forgets_its_visibility_until_live() {
+    let mut ide = ide(SIGNED_IN);
+    let key = project_record("x.euw", "private\t1\t1\thttp://localhost:3000");
+    assert_eq!(ide.forward_with(&["3000", "devtunnel", "private", "keep"]), Ok(None));
+    assert_eq!(ide.host.storage()[&key], "private\t1\t1\thttp://localhost:3000", "same access");
+    ide.run("stop-all", None).unwrap();
+
+    assert_eq!(ide.forward_with(&["3000", "devtunnel", "public", "keep"]), Ok(None));
+    assert_eq!(ide.host.storage()[&key], "unknown\t1\t1\thttp://localhost:3000");
+    // Stopped while its access changes: still kept (it went live before), not deleted.
+    ide.run("stop-all", None).unwrap();
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER));
+    assert!(ide.host.storage().contains_key(&key));
+}
+
+#[test]
 fn activation_without_devtunnel_keeps_the_records() {
     let mut ide = Ide::new();
-    let left = record("left.euw", "public\t0\thttp://localhost:5173");
+    let left = record("left.euw", "public\t0\t1\thttp://localhost:5173");
     ide.restart();
     assert!(ide.host.timers().is_empty());
     assert!(ide.host.storage().contains_key(&left));

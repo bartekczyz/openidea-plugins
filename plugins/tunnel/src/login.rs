@@ -95,7 +95,7 @@ impl TunnelPlugin {
             match signed_in(project) {
                 Ok(true) => {}
                 Ok(false) => {
-                    return match self.sign_in(project, Pending::Start(new)) {
+                    return match self.sign_in(ctx, project, Pending::Start(new)) {
                         Ok(true) => Begin::SigningIn,
                         Ok(false) => Begin::NotStarted,
                         Err(error) => Begin::Refused(error),
@@ -117,14 +117,15 @@ impl TunnelPlugin {
     pub(crate) fn sign_in_command(&mut self, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         let project = ctx.project().ok_or_else(|| Error::Invalid(messages::NO_PROJECT.into()))?;
         let pending = arg.filter(|id| !id.is_empty()).map_or(Pending::Nothing, |id| Pending::Retry(id.into()));
-        self.sign_in(&project, pending)?;
+        self.sign_in(ctx, &project, pending)?;
         Ok(None)
     }
 
     /// Asks how to sign in and starts `devtunnel user login`; `pending` runs when it succeeds.
-    /// Whether the login started.
-    fn sign_in(&mut self, project: &Project, pending: Pending) -> Result<bool, Error> {
-        if self.signing_in.is_some() {
+    /// Whether the login started. A sign-in that ended unseen (its window closed, which drops
+    /// its timer and kills it) is settled first; one still running refuses.
+    fn sign_in(&mut self, ctx: &Invocation, project: &Project, pending: Pending) -> Result<bool, Error> {
+        if self.poll_sign_in(ctx) {
             return Err(Error::Invalid(messages::SIGN_IN_BUSY.into()));
         }
         let root = project.root()?;
@@ -148,12 +149,15 @@ impl TunnelPlugin {
         Ok(true)
     }
 
-    pub(crate) fn poll_sign_in(&mut self, ctx: &Invocation) {
-        let Some(sign_in) = self.signing_in.take() else { return };
+    /// Polls the sign-in: once it ended, what waited for it runs (or the failure is told).
+    /// Whether it still runs.
+    pub(crate) fn poll_sign_in(&mut self, ctx: &Invocation) -> bool {
+        let Some(sign_in) = self.signing_in.take() else { return false };
         match sign_in.tick((self.clock)()) {
             Tick::Running(sign_in) => {
                 self.signing_in = Some(sign_in);
                 let _ = host::schedule(LOGIN_TIMER, POLL_MS);
+                return true;
             }
             Tick::Done { root, pending } => self.after_sign_in(ctx, &root, pending),
             Tick::Failed { root, message } => {
@@ -162,6 +166,7 @@ impl TunnelPlugin {
                 }
             }
         }
+        false
     }
 
     /// Runs what waited for the sign-in; what can't run is told to the project that signed in
@@ -200,6 +205,7 @@ impl TunnelPlugin {
 mod tests {
     use super::*;
     use openidea_plugin::host::Chunk;
+    use openidea_plugin::mock::MockHost;
     use std::cell::Cell;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -279,5 +285,51 @@ mod tests {
         assert!(!killed.get());
         assert_eq!(failure(s.tick(1_000 + LOGIN_TIMEOUT_MS)).1, messages::SIGN_IN_TIMEOUT);
         assert!(killed.get());
+    }
+
+    const ROOT: &str = "/project";
+
+    /// A plugin whose sign-in from `ROOT`, left over from a closed window, polls `script`.
+    fn left_over(script: Vec<Result<Chunk, Error>>, pending: Pending) -> (MockHost, TunnelPlugin) {
+        let host = MockHost::install().with_capabilities(&["project.read", "storage", "events", "process:devtunnel"]);
+        let mut plugin = TunnelPlugin::with_clock(|| 0);
+        let process = Box::new(Fake { script: script.into(), killed: Rc::default() });
+        plugin.signing_in = Some(Box::new(SignIn::new(process, ROOT.into(), pending, 0)));
+        (host, plugin)
+    }
+
+    fn titles(host: &MockHost) -> Vec<String> {
+        host.project_notifications().into_iter().map(|(_, n)| n.notification.title).collect()
+    }
+
+    #[test]
+    fn a_sign_in_that_ended_unseen_is_told_and_does_not_block_the_next() {
+        for ended in [chunk("", "", Some(-1)), Err(Error::Failed("closed".into()))] {
+            let (host, mut plugin) = left_over(vec![ended], Pending::Nothing);
+            host.answer_next_prompt(Some(&["github"]));
+            assert_eq!(plugin.sign_in_command(&host.invocation(), None), Ok(None));
+            assert_eq!(titles(&host), [messages::SIGN_IN_FAILED]);
+            assert!(plugin.signing_in.is_some());
+            assert_eq!(host.timers().get(LOGIN_TIMER), Some(&POLL_MS));
+        }
+    }
+
+    #[test]
+    fn a_sign_in_that_succeeded_unseen_runs_what_waited_first() {
+        let (host, mut plugin) = left_over(vec![chunk("", "", Some(0))], Pending::Nothing);
+        host.answer_next_prompt(Some(&["github"]));
+        assert_eq!(plugin.sign_in_command(&host.invocation(), None), Ok(None));
+        assert_eq!(titles(&host), [messages::SIGNED_IN]);
+        assert!(plugin.signing_in.is_some());
+    }
+
+    #[test]
+    fn a_sign_in_still_running_refuses_another() {
+        let (host, mut plugin) = left_over(Vec::new(), Pending::Nothing);
+        let busy = Err(Error::Invalid(messages::SIGN_IN_BUSY.into()));
+        assert_eq!(plugin.sign_in_command(&host.invocation(), None), busy);
+        assert!(titles(&host).is_empty());
+        assert!(plugin.signing_in.is_some());
+        assert_eq!(host.timers().get(LOGIN_TIMER), Some(&POLL_MS), "polled again");
     }
 }

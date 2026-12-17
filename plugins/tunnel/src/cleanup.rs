@@ -60,18 +60,20 @@ impl Deletions {
 }
 
 impl TunnelPlugin {
-    /// Deletes the Dev Tunnels tunnel of an ended tunnel that is not kept. `project` is the
-    /// tunnel's project when it is still open.
+    /// Deletes the Dev Tunnels tunnel of an ended tunnel that is not kept (a kept one that never
+    /// went live is not). `project` is the tunnel's project when it is still open.
     pub(crate) fn delete_remote(&mut self, id: &str, project: Option<&Project>) {
         let Some(t) = self.supervisor.tunnel(id) else { return };
-        let Some(remote) = t.devtunnel_id.as_deref().filter(|_| !t.keep_url) else { return };
+        let Some(remote) = t.devtunnel_id.as_deref().filter(|remote| !store::kept(&t.project, remote)) else {
+            return;
+        };
         let key = store::key(&t.project, remote);
         self.start_deletion(key, project);
     }
 
     /// Deletes every project's tunnels that are not kept: left over when the IDE quit while they ran.
     pub(crate) fn delete_leftovers(&mut self) {
-        for key in store::unkept() {
+        for key in store::leftovers() {
             self.start_deletion(key, None);
         }
     }
@@ -110,8 +112,14 @@ impl TunnelPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devtunnel::{Existing, Setup};
+    use crate::provider::ProviderId;
+    use crate::supervisor::NewTunnel;
+    use crate::target;
+    use crate::tunnel::Visibility;
     use openidea_plugin::Error;
-    use openidea_plugin::host::Chunk;
+    use openidea_plugin::host::{Chunk, storage};
+    use openidea_plugin::mock::MockHost;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -164,5 +172,61 @@ mod tests {
         assert!(d.contains("a") && !killed.get());
         assert!(d.tick(1_000 + DELETE_TIMEOUT_MS).is_empty());
         assert!(d.is_empty() && killed.get());
+    }
+
+    const ROOT: &str = "/project";
+
+    /// A plugin with the tunnel records `records` of `ROOT`: (id, value).
+    fn plugin_with(records: &[(&str, &str)]) -> (MockHost, TunnelPlugin) {
+        let host = MockHost::install().with_capabilities(&["project.read", "storage", "events", "process:devtunnel"]);
+        for (id, value) in records {
+            storage::set(&store::key(ROOT, id), value).unwrap();
+        }
+        (host, TunnelPlugin::with_clock(|| 0))
+    }
+
+    /// Starts hosting the kept tunnel `remote` again.
+    fn host_kept(plugin: &mut TunnelPlugin, remote: &str) -> String {
+        let target = target::parse("3000").unwrap();
+        let existing = Some(Existing { id: remote.into(), visibility: Some(Visibility::Private) });
+        let launch = Box::new(Setup::new(target.clone(), Visibility::Private, existing));
+        let new = NewTunnel {
+            project: ROOT.into(),
+            target,
+            provider: ProviderId::DevTunnels,
+            visibility: Visibility::Private,
+            keep_url: true,
+            from_window: false,
+        };
+        let process = || -> Box<dyn TunnelProcess> { Box::new(Fake { status: Ok(None), killed: Rc::default() }) };
+        plugin.supervisor.start(new, launch, 0, |_| Ok(process())).unwrap()
+    }
+
+    #[test]
+    fn a_kept_tunnel_is_deleted_when_it_ends_unless_it_went_live() {
+        for (value, deleted) in [
+            ("private\t1\t1\thttp://localhost:3000", false),
+            ("unknown\t1\t1\thttp://localhost:3000", false),
+            ("private\t1\t0\thttp://localhost:3000", true),
+        ] {
+            let (host, mut plugin) = plugin_with(&[("x.euw", value)]);
+            let id = host_kept(&mut plugin, "x.euw");
+            assert!(plugin.stop_one(&id, None));
+            assert_eq!(plugin.deletions.contains(&store::key(ROOT, "x.euw")), deleted, "{value:?}");
+            assert_eq!(host.timers().contains_key(DELETE_TIMER), deleted, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn leftovers_include_kept_tunnels_that_never_went_live() {
+        let (_host, mut plugin) = plugin_with(&[
+            ("live.euw", "tenant\t1\t1\thttp://localhost:3000"),
+            ("setup.euw", "unknown\t1\t0\thttp://localhost:3000"),
+            ("new.euw", "public\t0\t1\thttp://localhost:3000"),
+        ]);
+        plugin.delete_leftovers();
+        let deleting = |id| plugin.deletions.contains(&store::key(ROOT, id));
+        assert!(!deleting("live.euw"));
+        assert!(deleting("setup.euw") && deleting("new.euw"));
     }
 }

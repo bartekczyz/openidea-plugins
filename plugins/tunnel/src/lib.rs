@@ -108,14 +108,6 @@ fn warn_about_config(project: &Project) {
     }
 }
 
-/// The visibility a new Dev Tunnels tunnel has once `create` ran: tenant access comes later.
-fn created_visibility(v: Visibility) -> Visibility {
-    match v {
-        Visibility::Public => Visibility::Public,
-        Visibility::Private | Visibility::Tenant => Visibility::Private,
-    }
-}
-
 impl TunnelPlugin {
     pub fn with_clock(clock: fn() -> u64) -> Self {
         Self {
@@ -182,12 +174,12 @@ impl TunnelPlugin {
     }
 
     /// How a tunnel comes up. A kept Dev Tunnels tunnel hosts the project's kept tunnel for the
-    /// same target that no running tunnel hosts, when there is one.
+    /// same target that no running tunnel hosts, when there is one (see `store::reuse`).
     fn launch(&self, root: &str, target: &Target, id: ProviderId, v: Visibility, keep: bool) -> Box<dyn Launch> {
         match id {
             ProviderId::Cloudflare => Cloudflare.launch(target),
             ProviderId::DevTunnels => {
-                let existing = keep.then(|| store::reusable(root, &target.origin(), |id| self.hosts(id))).flatten();
+                let existing = keep.then(|| store::reuse(root, &target.origin(), v, |id| self.hosts(id))).flatten();
                 Box::new(Setup::new(target.clone(), v, existing))
             }
         }
@@ -358,16 +350,17 @@ impl TunnelPlugin {
         let project = project_for(&tunnel.project, ctx);
         match change {
             Change::Live { .. } => {
-                store::save(tunnel, tunnel.visibility);
+                store::save(tunnel, Some(tunnel.visibility), true);
                 if let Some(project) = &project {
                     self.announce_live(project, id);
                 }
             }
             Change::Failed { .. } => {
-                self.announce_failed(project.as_ref(), id);
+                // Before `announce_failed` forgets a kept tunnel that is gone: deleting it is moot.
                 self.delete_remote(id, project.as_ref());
+                self.announce_failed(project.as_ref(), id);
             }
-            Change::Created { .. } => store::save(tunnel, created_visibility(tunnel.visibility)),
+            Change::Created { .. } => store::save(tunnel, devtunnel::created_visibility(tunnel.visibility), false),
         }
     }
 
