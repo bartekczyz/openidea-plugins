@@ -33,6 +33,7 @@ use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
 use crate::ports::{ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, parse_lsof, port_items, suggestions};
 use crate::provider::{Launch, ProviderId, provider};
+use crate::saved::Saved;
 use crate::serve_check::{Ended, VERIFY_DELAY_MS, VERIFY_TIMER};
 use crate::supervisor::{Change, NewTunnel, Supervisor, TunnelProcess};
 use crate::target::Target;
@@ -64,6 +65,9 @@ pub struct TunnelPlugin {
     busy_ports: HashSet<u16>,
     /// Stopped Tailscale tunnels whose serve config is checked on `tailscale:verify`.
     serve_checks: serve_check::Pending,
+    /// Roots whose saved tunnels are in the supervisor, with the stored value last written
+    /// (or loaded) for each.
+    loaded: HashMap<String, String>,
     clock: fn() -> u64,
 }
 
@@ -88,10 +92,18 @@ fn send(project: &Project, message: &Message) {
     let _ = project.notify(message.level, &message.title, &message.body, &message.actions);
 }
 
+fn has_root(project: &Project, root: &str) -> bool {
+    project.root().is_ok_and(|r| r == root)
+}
+
+/// The open project with this root.
+fn open_project(root: &str) -> Option<Project> {
+    host::projects().ok()?.into_iter().find(|p| has_root(p, root))
+}
+
 /// The open project with this root: the window's, or another open one.
 fn project_for(root: &str, ctx: &Invocation) -> Option<Project> {
-    let same = |p: &Project| p.root().is_ok_and(|r| r == root);
-    ctx.project().filter(same).or_else(|| host::projects().ok()?.into_iter().find(same))
+    ctx.project().filter(|p| has_root(p, root)).or_else(|| open_project(root))
 }
 
 fn last_target_key(root: &str) -> String {
@@ -142,6 +154,7 @@ impl TunnelPlugin {
             detected: HashMap::new(),
             busy_ports: HashSet::new(),
             serve_checks: serve_check::Pending::default(),
+            loaded: HashMap::new(),
             clock,
         }
     }
@@ -196,7 +209,7 @@ impl TunnelPlugin {
     /// config that would override it. Fails when it can't be polled.
     fn start_tunnel(&mut self, ctx: &Invocation, project: &Project, new: NewTunnel) -> Result<String, Error> {
         let (root, provider_id) = (new.project.clone(), new.provider);
-        self.reap_at_limit(ctx);
+        self.reap_at_limit(window_root(ctx).as_deref());
         let launch = self.launch(&root, &new.target, provider_id, new.visibility, new.keep_url, &[])?;
         let started = self.supervisor.start(new, launch, (self.clock)(), |command| spawn(project, command));
         self.note_availability(provider_id, started.as_ref().err());
@@ -214,31 +227,40 @@ impl TunnelPlugin {
         if tunnel.is_active() {
             return Err(Error::Invalid(messages::NOT_RETRYABLE.into()));
         }
+        let project = project_for(&tunnel.project, ctx).ok_or_else(no_tunnel)?;
+        self.start_again(&project, id, window_root(ctx).as_deref());
+        Ok(None)
+    }
+
+    /// Starts a stopped or failed tunnel of `project` again in place and keeps polling it; a
+    /// failure is told to the project. `window` is the root of the calling window's project,
+    /// which the tunnel is then tied to.
+    fn start_again(&mut self, project: &Project, id: &str, window: Option<&str>) {
+        self.reap_at_limit(window);
+        let Some(tunnel) = self.supervisor.tunnel(id) else { return };
         let (root, target, provider_id) = (tunnel.project.clone(), tunnel.target.clone(), tunnel.provider);
         let (visibility, keep_url, taken) = (tunnel.visibility, tunnel.keep_url, failure::busy_ports(tunnel));
-        let project = project_for(&root, ctx).ok_or_else(no_tunnel)?;
-        self.reap_at_limit(ctx);
         let started = self
             .launch(&root, &target, provider_id, visibility, keep_url, &taken)
-            .and_then(|launch| self.supervisor.retry(id, launch, (self.clock)(), |command| spawn(&project, command)));
+            .and_then(|launch| self.supervisor.retry(id, launch, (self.clock)(), |command| spawn(project, command)));
         self.note_availability(provider_id, started.as_ref().err());
         match started {
             Ok(id) => {
+                self.supervisor.set_from_window(&id, window.is_some());
                 self.remember_port(&id);
-                self.keep_polling(Some(&project), &root, &id);
+                self.keep_polling(Some(project), &root, &id);
             }
-            Err(error) => report_failure(Some(&project), &target.label(), &error, Some(id), provider_id),
+            Err(error) => report_failure(Some(project), &target.label(), &error, Some(id), provider_id),
         }
-        Ok(None)
     }
 
     /// Restarts an edited tunnel in place with its new settings and keeps polling it: stops
     /// it (deleting its Dev Tunnels tunnel when not kept, as any stop does), then starts it
     /// through a fresh launch. When that fails the tunnel ends failed, with the user told as
     /// for a retry.
-    fn restart_tunnel(&mut self, ctx: &Invocation, project: &Project, root: &str, id: &str) {
+    fn restart_tunnel(&mut self, project: &Project, root: &str, id: &str) {
         self.stop_one(id, Some(project));
-        self.reap_at_limit(ctx);
+        self.reap_at_limit(Some(root));
         let Some(t) = self.supervisor.tunnel(id) else { return };
         let (target, provider_id) = (t.target.clone(), t.provider);
         let launch = self.launch(root, &target, provider_id, t.visibility, t.keep_url, &[]);
@@ -335,18 +357,18 @@ impl TunnelPlugin {
     /// Children the host already killed (a closed window) still count against the limit
     /// until they are polled: poll them all before refusing a start. The caller's refresh
     /// shows its own project's tunnels; a change to another project's tunnel is left to
-    /// its own timer (kept even when it stopped), which shows it in its window.
-    fn reap_at_limit(&mut self, ctx: &Invocation) {
+    /// its own timer (kept even when it stopped), which shows it in its window. `window` is the
+    /// root of the calling window's project.
+    fn reap_at_limit(&mut self, window: Option<&str>) {
         // Finished deletions free their process slot too.
         self.poll_deletions();
         if !self.supervisor.is_full() {
             return;
         }
-        let window = window_root(ctx);
         for id in self.supervisor.all_running_ids() {
-            let changed = self.poll_changed(&id, ctx);
+            let changed = self.poll_changed(&id);
             let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { continue };
-            if window.as_ref() == Some(&root) {
+            if window == Some(root.as_str()) {
                 if !self.supervisor.is_running(&id) {
                     self.forget_timer(&root, &id);
                 }
@@ -487,7 +509,7 @@ impl TunnelPlugin {
         let unshown = self.unshown.remove(&id);
         let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { return };
         let output_seq = self.supervisor.tunnel(&id).map(|t| t.output_seq);
-        let changed = self.poll_changed(&id, ctx);
+        let changed = self.poll_changed(&id);
         let new_output = self.supervisor.tunnel(&id).map(|t| t.output_seq) != output_seq;
         if self.supervisor.is_running(&id) {
             self.keep_polling(project_for(&root, ctx).as_ref(), &root, &id);
@@ -499,43 +521,86 @@ impl TunnelPlugin {
 
     /// Polls a tunnel: whether a window should show it again (its status changed or it
     /// stopped running).
-    fn poll_changed(&mut self, id: &str, ctx: &Invocation) -> bool {
+    fn poll_changed(&mut self, id: &str) -> bool {
         let before = self.supervisor.tunnel(id).map(|t| t.status);
-        let running = self.poll_tunnel(id, ctx);
+        let running = self.poll_tunnel(id);
         !running || self.supervisor.tunnel(id).map(|t| t.status) != before
     }
 
     /// Reads a tunnel's child and announces what changed. Whether it still runs.
-    fn poll_tunnel(&mut self, id: &str, ctx: &Invocation) -> bool {
+    fn poll_tunnel(&mut self, id: &str) -> bool {
         let Some(root) = self.supervisor.tunnel(id).map(|t| t.project.clone()) else { return false };
         // A setup step's successor runs in the tunnel's project, which must still be open.
         let spawn_next = |command: &Command| {
-            let project = project_for(&root, ctx).ok_or_else(|| Error::Failed(messages::PROJECT_CLOSED.into()))?;
+            let project = open_project(&root).ok_or_else(|| Error::Failed(messages::PROJECT_CLOSED.into()))?;
             spawn(&project, command)
         };
         let changes = self.supervisor.tick_tunnel(id, (self.clock)(), spawn_next);
         for change in &changes {
-            self.announce(change, ctx);
+            self.announce(change);
         }
         self.supervisor.is_running(id)
+    }
+
+    /// Loads (and so auto-starts) the calling window's project.
+    fn enter(&mut self, ctx: &Invocation) {
+        let Some(project) = ctx.project() else { return };
+        let Ok(root) = project.root() else { return };
+        self.ensure_loaded(&project, &root, Some(&root));
+    }
+
+    /// Once per open period of a project: replaces what is left of its tunnels with the saved
+    /// ones, stopped, and starts those that start when the project opens. `window` is the root
+    /// of the calling window's project.
+    fn ensure_loaded(&mut self, project: &Project, root: &str, window: Option<&str>) {
+        if self.loaded.contains_key(root) {
+            return;
+        }
+        self.supervisor.remove_project(root);
+        let mut auto = Vec::new();
+        for restored in saved::load(root) {
+            let auto_start = restored.auto_start;
+            let id = self.supervisor.restore(root, restored);
+            if auto_start {
+                auto.push(id);
+            }
+        }
+        self.loaded.insert(root.to_string(), saved::encode(&saved_of(&self.supervisor, root)));
+        for id in auto {
+            self.start_again(project, &id, window);
+        }
+    }
+
+    /// Saves the tunnels of each loaded project that changed since they were last saved.
+    fn persist(&mut self) {
+        for (root, last) in &mut self.loaded {
+            let tunnels = saved_of(&self.supervisor, root);
+            let value = saved::encode(&tunnels);
+            if *last != value {
+                saved::save(root, &tunnels);
+                *last = value;
+            }
+        }
     }
 
     /// Stops the project's tunnels but keeps their timers: each fires once more in the
     /// window that started it, which then shows its current project (clearing the badge
     /// and status item when that window now shows another one). The event has no window,
-    /// so the state posted here only updates a page still on this project.
+    /// so the state posted here only updates a page still on this project. The first call
+    /// of the project when it is open again loads its saved tunnels again.
     fn on_project_closed(&mut self, root: &str) {
         for id in self.supervisor.stop_project(root) {
             self.tunnel_ended(&id, None);
         }
         self.detected.remove(root);
+        self.loaded.remove(root);
         self.post_state(root, false);
     }
 
-    fn announce(&mut self, change: &Change, ctx: &Invocation) {
+    fn announce(&mut self, change: &Change) {
         let (Change::Live { id } | Change::Failed { id } | Change::Created { id }) = change;
         let Some(tunnel) = self.supervisor.tunnel(id) else { return };
-        let project = project_for(&tunnel.project, ctx);
+        let project = open_project(&tunnel.project);
         match change {
             Change::Live { .. } => {
                 store::save(tunnel, Some(tunnel.visibility), true);
@@ -576,14 +641,23 @@ impl TunnelPlugin {
 }
 
 impl Plugin for TunnelPlugin {
+    /// Also runs on startup: loads every open project's saved tunnels and starts the ones
+    /// that start when the project opens, without a window.
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
         // `events` is a required capability, so this cannot be refused.
         let _ = host::subscribe(EventKind::ProjectClosed);
         self.delete_leftovers();
+        for project in host::projects().unwrap_or_default() {
+            if let Ok(root) = project.root() {
+                self.ensure_loaded(&project, &root, None);
+            }
+        }
+        self.persist();
         Ok(())
     }
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
+        self.enter(ctx);
         let result = match id {
             "forward-port" => self.forward_port(ctx),
             "stop-all" => self.stop_all(ctx),
@@ -599,10 +673,12 @@ impl Plugin for TunnelPlugin {
             _ => Err(format!("unknown command {id}").into()),
         };
         self.refresh(ctx);
+        self.persist();
         result
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
+        self.enter(ctx);
         for event in events {
             match event {
                 Event::Timer(id) if is_poll_timer(id) => self.on_poll(id, ctx),
@@ -616,7 +692,13 @@ impl Plugin for TunnelPlugin {
                 _ => {}
             }
         }
+        self.persist();
     }
+}
+
+/// The configs of a project's tunnels, as stored.
+fn saved_of(supervisor: &Supervisor, root: &str) -> Vec<Saved> {
+    supervisor.tunnels_of(root).map(Saved::of).collect()
 }
 
 /// The root of the calling window's project.
@@ -660,9 +742,13 @@ mod tests {
         fn kill(&mut self) {}
     }
 
+    /// The plugin, activated: the window's project is loaded, so tunnels started here stay.
     fn ide() -> (MockHost, TunnelPlugin) {
         let caps = ["project.read", "storage", "clipboard", "events", "process:tailscale"];
-        (MockHost::install().with_capabilities(&caps), TunnelPlugin::with_clock(|| 0))
+        let host = MockHost::install().with_capabilities(&caps);
+        let mut plugin = TunnelPlugin::with_clock(|| 0);
+        plugin.activate(&Context::default()).unwrap();
+        (host, plugin)
     }
 
     fn new_tunnel(target: &str, visibility: Visibility) -> NewTunnel {
@@ -680,32 +766,26 @@ mod tests {
     /// Starts a Tailscale tunnel whose child prints `output` (stdout, stderr), then polls it once.
     fn start_printing(
         plugin: &mut TunnelPlugin,
-        host: &MockHost,
         v: Visibility,
         output: (&'static str, &'static str),
     ) -> (String, bool) {
         let new = new_tunnel("5173", v);
         let launch = plugin.launch(ROOT, &new.target, new.provider, v, false, &[]).unwrap();
         let id = plugin.supervisor.start(new, launch, 0, |_| Ok(Box::new(Prints(Some(output))))).unwrap();
-        let running = plugin.poll_tunnel(&id, &host.invocation());
+        let running = plugin.poll_tunnel(&id);
         (id, running)
     }
 
     /// Starts a Tailscale tunnel that fails on its `output` (stdout, stderr).
-    fn start_failing(
-        plugin: &mut TunnelPlugin,
-        host: &MockHost,
-        v: Visibility,
-        output: (&'static str, &'static str),
-    ) -> String {
-        let (id, running) = start_printing(plugin, host, v, output);
+    fn start_failing(plugin: &mut TunnelPlugin, v: Visibility, output: (&'static str, &'static str)) -> String {
+        let (id, running) = start_printing(plugin, v, output);
         assert!(!running);
         id
     }
 
     /// Starts a Tailscale tunnel that keeps running.
-    fn start_running(plugin: &mut TunnelPlugin, host: &MockHost, v: Visibility) -> String {
-        let (id, running) = start_printing(plugin, host, v, ("Available on the internet:\n", ""));
+    fn start_running(plugin: &mut TunnelPlugin, v: Visibility) -> String {
+        let (id, running) = start_printing(plugin, v, ("Available on the internet:\n", ""));
         assert!(running);
         id
     }
@@ -730,7 +810,7 @@ mod tests {
     #[test]
     fn a_busy_port_is_skipped_on_retry() {
         let (host, mut plugin) = ide();
-        let id = start_failing(&mut plugin, &host, Visibility::Tailnet, ("", BUSY));
+        let id = start_failing(&mut plugin, Visibility::Tailnet, ("", BUSY));
         assert_eq!(plugin.supervisor.tunnel(&id).unwrap().https_port, Some(443));
         let errors = host.project_notifications();
         assert!(errors[0].1.notification.body.starts_with("HTTPS port 443 is already served"));
@@ -745,12 +825,12 @@ mod tests {
     #[test]
     fn a_tunnel_that_failed_on_its_output_is_not_checked() {
         let (host, mut plugin) = ide();
-        start_failing(&mut plugin, &host, Visibility::Tailnet, ("", BUSY));
-        start_failing(&mut plugin, &host, Visibility::Tailnet, ("", "Tailscale is stopped.\n"));
+        start_failing(&mut plugin, Visibility::Tailnet, ("", BUSY));
+        start_failing(&mut plugin, Visibility::Tailnet, ("", "Tailscale is stopped.\n"));
         let link = "https://login.tailscale.com/f/funnel?node=nABC123CNTRL\n";
-        start_failing(&mut plugin, &host, Visibility::Public, (link, ""));
+        start_failing(&mut plugin, Visibility::Public, (link, ""));
         assert!(!host.timers().contains_key(VERIFY_TIMER));
-        let id = start_running(&mut plugin, &host, Visibility::Public);
+        let id = start_running(&mut plugin, Visibility::Public);
         assert!(plugin.stop_one(&id, None));
         assert!(host.timers().contains_key(VERIFY_TIMER));
     }
@@ -758,10 +838,10 @@ mod tests {
     #[test]
     fn a_busy_port_is_used_last_and_never_by_its_retry() {
         let (host, mut plugin) = ide();
-        let id = start_failing(&mut plugin, &host, Visibility::Public, ("", BUSY));
+        let id = start_failing(&mut plugin, Visibility::Public, ("", BUSY));
         // 443 is avoided while 8443 and 10000 are free.
-        start_running(&mut plugin, &host, Visibility::Public);
-        start_running(&mut plugin, &host, Visibility::Public);
+        start_running(&mut plugin, Visibility::Public);
+        start_running(&mut plugin, Visibility::Public);
         assert_eq!(command_of(&plugin, "3000", Visibility::Public).1, Some(443));
 
         // The tunnel that found it taken can't have it: no port left, refused without spawning.
@@ -776,7 +856,7 @@ mod tests {
     fn an_enable_link_opens_the_admin_console() {
         let (host, mut plugin) = ide();
         let stdout = "\nFunnel is not enabled on your tailnet.\n\n         https://login.tailscale.com/f/funnel?node=nABC123CNTRL\n\n";
-        let id = start_failing(&mut plugin, &host, Visibility::Public, (stdout, ""));
+        let id = start_failing(&mut plugin, Visibility::Public, (stdout, ""));
         let (_, failed) = host.project_notifications().pop().unwrap();
         assert_eq!(failed.notification.body, messages::enable_funnel(ENABLE_LINK));
         assert_eq!(
@@ -793,13 +873,42 @@ mod tests {
     #[test]
     fn not_running_offers_only_retry() {
         let (host, mut plugin) = ide();
-        let id = start_failing(&mut plugin, &host, Visibility::Tailnet, ("", "Tailscale is stopped.\n"));
+        let id = start_failing(&mut plugin, Visibility::Tailnet, ("", "Tailscale is stopped.\n"));
         let (_, failed) = host.project_notifications().pop().unwrap();
         assert_eq!(failed.notification.body, messages::TAILSCALE_NOT_RUNNING);
         assert_eq!(failed.actions, [NotificationAction::new("Retry", "retry").argument(&id)]);
         let none = plugin.run_command("open-admin", &host.invocation(), Some(&id));
         assert_eq!(none, Err(Error::NotFound(messages::NO_ADMIN_LINK.into())));
         assert!(host.opened_urls().is_empty());
+    }
+
+    #[test]
+    fn an_auto_start_is_tied_to_the_window_that_loaded_it() {
+        let (host, _) = ide();
+        let s = Saved {
+            name: "web".into(),
+            target: "http://localhost:5173".into(),
+            provider: "tailscale".into(),
+            visibility: "tailnet".into(),
+            keep_url: false,
+            auto_start: true,
+            devtunnel_id: None,
+            tailscale_https_port: None,
+        };
+        saved::save(ROOT, &[s]);
+        let started = |plugin: &TunnelPlugin| {
+            let t = plugin.supervisor.tunnels_of(ROOT).next().unwrap();
+            assert!(plugin.supervisor.is_running(&t.id));
+            t.from_window
+        };
+
+        let mut plugin = TunnelPlugin::with_clock(|| 0);
+        plugin.activate(&Context::default()).unwrap();
+        assert!(!started(&plugin), "the startup has no window");
+
+        plugin.on_project_closed(ROOT);
+        plugin.enter(&host.invocation());
+        assert!(started(&plugin));
     }
 
     #[test]

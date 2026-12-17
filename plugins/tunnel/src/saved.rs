@@ -1,7 +1,5 @@
 //! A project's tunnel configs in storage: `tunnels:<root hash>` ->
 //! `{"version":1,"tunnels":[{...}]}`. Runtime state (status, URL, output) is not saved.
-// Used by the plugin in the next commit.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::provider::{ProviderId, provider};
 use crate::target::{self, Target};
@@ -70,15 +68,16 @@ impl Saved {
         let visibility =
             Visibility::parse(&self.visibility).filter(|v| allowed.contains(v)).or(allowed.first().copied())?;
         let name = if self.name.trim().is_empty() { target.label() } else { self.name.clone() };
+        let keep_url = self.keep_url && p.keeps_url();
         Some(Restored {
             name,
             target,
             provider: id,
             visibility,
-            keep_url: self.keep_url && p.keeps_url(),
+            keep_url,
             auto_start: self.auto_start,
             devtunnel_id: self.devtunnel_id.clone().filter(|_| id == ProviderId::DevTunnels),
-            https_port: self.tailscale_https_port.filter(|_| id == ProviderId::Tailscale),
+            https_port: self.tailscale_https_port.filter(|_| id == ProviderId::Tailscale && keep_url),
         })
     }
 }
@@ -263,6 +262,15 @@ mod tests {
         s.tailscale_https_port = Some(443);
         let r = s.restore().unwrap();
         assert_eq!((r.devtunnel_id, r.https_port), (None, None));
+    }
+
+    #[test]
+    fn restore_keeps_a_tailscale_port_only_with_keep_url() {
+        let mut s = saved("tailscale", "tailnet");
+        s.tailscale_https_port = Some(8443);
+        assert_eq!(s.restore().unwrap().https_port, None);
+        s.keep_url = true;
+        assert_eq!(s.restore().unwrap().https_port, Some(8443));
     }
 
     #[test]

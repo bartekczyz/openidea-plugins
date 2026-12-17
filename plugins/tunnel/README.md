@@ -14,6 +14,7 @@ Usage
 4. If the tunnel fails or prints no URL within 30 seconds, the notification says why and offers **Retry**, plus **Open Permissions** or **Install cloudflared** when that is the fix.
 5. With `lsof` allowed, the ports your own programs listen on are suggested: **Forward a Port...** first offers them (with the process name, skipping ports already forwarded) next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
 6. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
+7. Each project's tunnels are remembered (name, target, provider and options, not their links or output): after an IDE restart they are back in the Tunnels window, stopped. A tunnel with **Start when the project opens** starts by itself for the projects open when the IDE starts, and for a project opened later on its first use (a command or the Tunnels window). Removing a tunnel forgets it.
 
 Anyone with a tunnel's link can open it. A cloudflared `config.yml` with `ingress:` rules overrides `--url` (visitors get 404s), so the plugin warns when it finds one.
 
@@ -65,7 +66,7 @@ Limits
 
 - At most 8 tunnels run at once across all projects (the host's limit on a plugin's processes). A Dev Tunnels sign-in or deletion counts against that limit while it runs; a deletion the host refuses is retried the next time the plugin loads.
 - Quick tunnels have no uptime guarantee, allow 200 in-flight requests (then 429) and do not support Server-Sent Events. The URL is new on every start.
-- Tunnels live as long as the plugin is loaded. The 1 s poll is a plugin call, which in host v0.1.59 counts as use, so the 5-minute idle reclaim does not stop running tunnels. The lifecycle docs say timers don't keep a plugin alive, so this may change (an explicit keep-alive has been requested upstream). A reclaim would end the tunnels.
+- Tunnels live as long as the plugin is loaded. The 1 s poll is a plugin call, which in host v0.1.59 counts as use, so the 5-minute idle reclaim does not stop running tunnels. The lifecycle docs say timers don't keep a plugin alive, so this may change (an explicit keep-alive has been requested upstream). A reclaim would end the tunnels; the plugin's next activation starts the auto-start ones again.
 - The host stops a plugin's processes without warning cloudflared first, which it handles fine.
 - A Dev Tunnels tunnel stopped (or its project closed) while `devtunnel create` still runs may leave one tunnel behind, because its id is not known yet. It expires after 30 days unused.
 - Dev Tunnels setup steps (`create`, `port create`, `access`) may take 30 seconds each, and signing in 5 minutes.
@@ -76,7 +77,7 @@ Permissions
 | Capability | Why |
 |---|---|
 | `project.read` | Finds the project's root folder to run tunnels from and to stop them when the project closes. |
-| `storage` | Remembers the last port and options you chose (per project), and the Dev Tunnels tunnels it created so it can reuse or delete them. |
+| `storage` | Remembers each project's tunnels, the last port and options you chose (per project), and the Dev Tunnels tunnels it created so it can reuse or delete them. |
 | `clipboard` | Copies a tunnel's public link when it's ready and from Copy Link. |
 | `events` | Stops a project's tunnels when the project closes. |
 | `process:cloudflared` (optional, high risk) | Runs cloudflared to open a quick tunnel to your local port. |

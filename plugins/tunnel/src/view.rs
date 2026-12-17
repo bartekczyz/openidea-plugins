@@ -41,8 +41,10 @@ impl Views for TunnelPlugin {
         let ViewEvent::Message(text) = event else { return Ok(()) };
         // Unknown ops and malformed JSON are ignored, so newer pages keep working.
         let Some(request) = protocol::parse(&text) else { return Ok(()) };
+        self.enter(ctx);
         let result = self.dispatch(request, ctx);
         self.refresh(ctx);
+        self.persist();
         result
     }
 }
@@ -111,7 +113,7 @@ impl TunnelPlugin {
             Err(error) => (Some(error), None),
             Ok(false) => (None, None),
             Ok(true) => {
-                self.restart_tunnel(ctx, &project, &root, id);
+                self.restart_tunnel(&project, &root, id);
                 (None, Some(messages::SETTINGS_CHANGED))
             }
         };
@@ -233,6 +235,8 @@ mod tests {
     fn live() -> (MockHost, TunnelPlugin) {
         let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
         let mut plugin = TunnelPlugin::with_clock(|| 0);
+        // Loads `ROOT`, so the tunnels started here stay.
+        plugin.activate(&Default::default()).unwrap();
         let (new, launch) = cloudflare("5173");
         let id = plugin.supervisor.start(new, launch, 0, |_| Ok(Box::new(Cloudflared(false)))).unwrap();
         plugin.schedule_poll(None, ROOT, &id).unwrap();
@@ -246,6 +250,8 @@ mod tests {
     fn a_change_reaped_from_another_window_is_shown_by_the_tunnels_own_timer() {
         let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
         let mut plugin = TunnelPlugin::with_clock(|| 0);
+        // Loads `ROOT`, so the tunnels started here stay.
+        plugin.activate(&Default::default()).unwrap();
         for port in 3000..3008 {
             let (new, launch) = cloudflare(&port.to_string());
             let start = |_: &_| -> Result<Box<dyn TunnelProcess>, Error> { Ok(Box::new(Cloudflared(false))) };
@@ -254,7 +260,7 @@ mod tests {
         }
         // A start in another project's window polls them all: they go live there.
         host.set_project_root(Some("/other"));
-        plugin.reap_at_limit(&host.invocation());
+        plugin.reap_at_limit(Some("/other"));
         assert_eq!(plugin.supervisor.live_count(ROOT), 8);
         assert!(host.view_messages().is_empty());
 

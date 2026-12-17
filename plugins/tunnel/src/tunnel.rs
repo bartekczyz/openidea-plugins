@@ -83,7 +83,7 @@ pub struct Tunnel {
     pub run_lines: usize,
     /// Counts every pushed line, so a poll can tell new output once `output` is capped.
     pub output_seq: u64,
-    /// Start when the project opens (stored only for now).
+    /// Start when the project opens.
     pub auto_start: bool,
     /// Whether it was started from a window (so a window may show prompts for it).
     pub from_window: bool,

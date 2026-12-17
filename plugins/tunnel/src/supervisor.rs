@@ -240,8 +240,6 @@ impl Supervisor {
     }
 
     /// Adds a stopped tunnel of `project` restored from storage; its id.
-    // Used by the plugin in the next commit.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn restore(&mut self, project: &str, r: Restored) -> String {
         self.next_id += 1;
         let id = format!("t{}", self.next_id);
@@ -268,9 +266,14 @@ impl Supervisor {
         id
     }
 
+    /// Records whether a window started the tunnel's current run.
+    pub fn set_from_window(&mut self, id: &str, from_window: bool) {
+        if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
+            tunnel.from_window = from_window;
+        }
+    }
+
     /// Forgets every tunnel of `project`, killing their children first.
-    // Used by the plugin in the next commit.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove_project(&mut self, project: &str) {
         let ids: Vec<String> = self.tunnels_of(project).map(|t| t.id.clone()).collect();
         for id in ids {
