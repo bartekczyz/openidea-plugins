@@ -1,7 +1,9 @@
 //! Tunnel: shares a local port with a public link through a tunnel CLI.
 
+pub mod cloudflare;
 pub mod failure;
 pub mod messages;
+pub mod provider;
 pub mod target;
 pub mod timer;
 

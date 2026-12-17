@@ -18,3 +18,5 @@ pub(crate) fn not_found(program: &str) -> String {
         "{program} was not found when its permission was allowed. Install it, then clear and select its permission again in Settings › Plugins."
     )
 }
+
+pub(crate) const PUBLIC_LINK_NOTE: &str = "Anyone with this link can open it.";
