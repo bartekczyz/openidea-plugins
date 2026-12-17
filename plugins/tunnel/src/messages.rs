@@ -166,6 +166,17 @@ pub(crate) fn live_body(url: &str, visibility_note: &str, copied: bool) -> Strin
     format!("{url}\n{visibility_note}{copied}")
 }
 
+pub(crate) fn uses_https(label: &str) -> String {
+    format!("{label} uses https")
+}
+
+pub(crate) fn restarting_over_https(link_changes: bool) -> &'static str {
+    match link_changes {
+        true => "Restarting the tunnel over https. Its link changes.",
+        false => "Restarting the tunnel over https.",
+    }
+}
+
 pub(crate) fn share_failed(label: &str) -> String {
     format!("Couldn't share {label}")
 }

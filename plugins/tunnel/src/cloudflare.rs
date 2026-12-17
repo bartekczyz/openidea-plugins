@@ -1,7 +1,7 @@
 //! Cloudflare quick tunnels through `cloudflared`.
 
 use crate::provider::{HostOnly, Launch, Provider, ProviderId, Stream};
-use crate::target::Target;
+use crate::target::{Scheme, Target};
 use crate::tunnel::Visibility;
 use openidea_plugin::host::Command;
 
@@ -10,9 +10,16 @@ pub struct Cloudflare;
 const HOST_SUFFIX: &str = ".trycloudflare.com";
 
 impl Cloudflare {
-    /// The `cloudflared` command that publishes `target`.
+    /// The `cloudflared` command that publishes `target`. A local https server has a
+    /// self-signed or mkcert certificate, so its certificate is not checked.
     pub fn command(&self, target: &Target) -> Command {
-        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
+        let command = Command::new(self.program()).args(["tunnel", "--no-autoupdate"]);
+        let command = if target.scheme == Scheme::Https && target.is_local() {
+            command.args(["--no-tls-verify"])
+        } else {
+            command
+        };
+        command.args(["--url", &target.origin()])
     }
 
     /// Publishing `target` needs no setup.
@@ -54,6 +61,12 @@ impl Provider for Cloudflare {
     fn parse_url(&self, line: &str) -> Option<String> {
         line.trim().match_indices("https://").find_map(|(i, m)| quick_tunnel_url(&line.trim()[i + m.len()..]))
     }
+
+    /// An origin error whose response starts with a TLS alert record (`\x15\x03`), escaped
+    /// once or, as the console logger quotes the error again, twice.
+    fn tls_origin(&self, line: &str) -> bool {
+        line.contains("malformed HTTP response") && (line.contains(r"\x15\x03") || line.contains(r"\\x15\\x03"))
+    }
 }
 
 /// `<label>.trycloudflare.com` at the start of `s`, as an https URL.
@@ -79,6 +92,30 @@ mod tests {
     use crate::target::parse;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/cloudflared-quick-tunnel.stderr");
+    const TLS_ORIGIN: &str = include_str!("../tests/fixtures/cloudflared-tls-origin.stderr");
+
+    #[test]
+    fn a_tls_answer_to_plain_http_is_a_tls_origin() {
+        let found: Vec<bool> = TLS_ORIGIN.lines().map(|l| Cloudflare.tls_origin(l)).collect();
+        assert_eq!(found, [true, true, false]);
+        // The error value quoted once, as cloudflared's JSON logger writes it.
+        let once =
+            r#"ERR error="malformed HTTP response \"\x15\x03\x01\x00\x02\x02\"" originService=http://localhost:5173"#;
+        assert!(Cloudflare.tls_origin(once));
+    }
+
+    #[test]
+    fn other_origin_errors_are_not_a_tls_origin() {
+        for line in [
+            r#"ERR error="malformed HTTP response \"SSH-2.0-OpenSSH_9.6\"" originService=http://localhost:22"#,
+            r#"ERR error="\x15\x03 connection reset by peer""#,
+            "INF Registered tunnel connection connIndex=0",
+            "",
+        ] {
+            assert!(!Cloudflare.tls_origin(line), "{line}");
+        }
+        assert!(!crate::provider::provider(ProviderId::Tailscale).tls_origin(TLS_ORIGIN.lines().next().unwrap()));
+    }
 
     fn url(line: &str) -> Option<String> {
         Cloudflare.parse_url(line)
@@ -101,9 +138,21 @@ mod tests {
     }
 
     #[test]
-    fn command_line_for_https_target() {
+    fn command_line_for_a_remote_https_target() {
         let c = Cloudflare.command(&parse("https://host:8443").unwrap());
-        assert_eq!(c.args[3], "https://host:8443");
+        assert_eq!(c.args, ["tunnel", "--no-autoupdate", "--url", "https://host:8443"]);
+    }
+
+    #[test]
+    fn a_local_https_target_skips_certificate_checks() {
+        for (target, origin) in
+            [("https://localhost:5173", "https://localhost:5173"), ("https://[::1]:8443/", "https://[::1]:8443")]
+        {
+            let c = Cloudflare.command(&parse(target).unwrap());
+            assert_eq!(c.args, ["tunnel", "--no-autoupdate", "--no-tls-verify", "--url", origin]);
+        }
+        let http = Cloudflare.command(&parse("http://127.0.0.1:3000").unwrap());
+        assert_eq!(http.args, ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:3000"]);
     }
 
     #[test]

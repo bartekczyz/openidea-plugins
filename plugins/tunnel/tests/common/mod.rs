@@ -11,8 +11,16 @@ use tunnel::TunnelPlugin;
 
 pub const ROOT: &str = "/project";
 pub const VIEW: &str = "tunnels";
-pub const CAPABILITIES: [&str; 6] =
-    ["project.read", "storage", "clipboard", "events", "process:cloudflared", "process:lsof"];
+pub const CAPABILITIES: [&str; 8] = [
+    "project.read",
+    "storage",
+    "clipboard",
+    "events",
+    "net:localhost",
+    "net:127.0.0.1",
+    "process:cloudflared",
+    "process:lsof",
+];
 
 thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };

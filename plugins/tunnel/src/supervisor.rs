@@ -3,9 +3,9 @@
 use crate::edit::{self, Edit};
 use crate::failure::{Failure, classify};
 use crate::messages;
-use crate::provider::{Launch, ProviderId, Step, Stream, provider};
+use crate::provider::{Launch, Provider, ProviderId, Step, Stream, provider};
 use crate::saved::Restored;
-use crate::target::Target;
+use crate::target::{Scheme, Target};
 use crate::tunnel::{SETUP_TIMEOUT_MS, Status, Tunnel, URL_TIMEOUT_MS, Visibility};
 use openidea_plugin::Error;
 use openidea_plugin::host::{Chunk, Command};
@@ -33,6 +33,11 @@ pub enum Change {
     },
     /// The provider created a tunnel (its id is in `devtunnel_id`) the caller must remember.
     Created {
+        id: String,
+    },
+    /// The local origin, reached over plain HTTP, speaks TLS: the tunnel's target is now
+    /// https and the caller must restart it.
+    TlsOrigin {
         id: String,
     },
 }
@@ -266,6 +271,13 @@ impl Supervisor {
         id
     }
 
+    /// Shares tunnel `id`'s target over https from now on: its local server speaks https.
+    pub fn use_https(&mut self, id: &str) {
+        if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
+            tunnel.target.scheme = Scheme::Https;
+        }
+    }
+
     /// Records whether a window started the tunnel's current run.
     pub fn set_from_window(&mut self, id: &str, from_window: bool) {
         if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
@@ -321,7 +333,9 @@ impl Running {
         })
     }
 
-    /// Polls the child and moves the tunnel along; whether a child still runs.
+    /// Polls the child and moves the tunnel along; whether a child still runs. A TLS origin
+    /// is only reported for a tunnel that still runs: one that ended keeps its https target
+    /// for a Retry.
     fn tick(
         &mut self,
         tunnel: &mut Tunnel,
@@ -335,7 +349,7 @@ impl Running {
                 if seen.live {
                     changes.push(Change::Live { id: tunnel.id.clone() });
                 }
-                match (seen.failure, chunk.status) {
+                let ended = match (seen.failure, chunk.status) {
                     (Some(message), _) => {
                         self.process.kill();
                         Some(tunnel.on_output_failure(message))
@@ -343,7 +357,11 @@ impl Running {
                     (None, Some(0)) if self.setup => self.next_step(tunnel, now_ms, spawn, changes),
                     (None, Some(code)) => Some(tunnel.on_exit(code)),
                     (None, None) => self.overdue(tunnel, now_ms),
+                };
+                if seen.tls_origin && ended.is_none() {
+                    changes.push(Change::TlsOrigin { id: tunnel.id.clone() });
                 }
+                ended
             }
             Err(error) => Some(tunnel.on_poll_error(&error.to_string())),
         };
@@ -415,6 +433,7 @@ impl Running {
                     let url = provider.parse_url(&line);
                     seen.live |= url.is_some_and(|url| tunnel.on_url(&url));
                 }
+                seen.tls_origin |= switch_to_https(tunnel, provider, &line);
             }
         }
         seen
@@ -426,6 +445,18 @@ impl Running {
 struct Seen {
     live: bool,
     failure: Option<String>,
+    /// The tunnel's local origin turned out to speak TLS: its target is now https.
+    tls_origin: bool,
+}
+
+/// Switches a local http tunnel to https when `line` says its origin speaks TLS; whether it
+/// did. Once https, later such lines change nothing.
+fn switch_to_https(tunnel: &mut Tunnel, provider: &dyn Provider, line: &str) -> bool {
+    let switch = tunnel.target.scheme == Scheme::Http && tunnel.target.is_local() && provider.tls_origin(line);
+    if switch {
+        tunnel.target.scheme = Scheme::Https;
+    }
+    switch
 }
 
 /// Appends as much of `s` to `buf` as fits in `cap` bytes, on a char boundary.
@@ -1273,6 +1304,67 @@ mod tests {
         let (mut sup, id, _) = start_one(vec![chunk(&format!("{ENABLE_LINK}\n"), "", None)]);
         assert!(sup.tick("/p", 1).is_empty());
         assert_eq!(status(&sup, &id), Status::Starting);
+    }
+
+    const TLS_ORIGIN: &str = include_str!("../tests/fixtures/cloudflared-tls-origin.stderr");
+
+    /// Starts a Cloudflare tunnel of `target` that prints `script`.
+    fn start_target(target: &str, script: Vec<Result<Chunk, Error>>) -> (Supervisor, String, Handles) {
+        let mut sup = Supervisor::default();
+        let (process, handles) = fake(script);
+        let id = sup.start(cloudflare("/p", target), cf_launch(), 0, |_| Ok(process)).unwrap();
+        (sup, id, handles)
+    }
+
+    #[test]
+    fn a_tls_origin_switches_a_local_http_tunnel_to_https_once() {
+        let (head, tail) = TLS_ORIGIN.split_at(60);
+        let script = vec![
+            chunk("", &format!("{URL_LINE}\n{TLS_ORIGIN}{head}"), None),
+            chunk("", tail, None),
+            chunk("", TLS_ORIGIN, None),
+        ];
+        let (mut sup, id, h) = start_target("3000", script);
+        assert_eq!(sup.tick("/p", 1), [Change::Live { id: id.clone() }, Change::TlsOrigin { id: id.clone() }]);
+        assert_eq!(sup.tunnel(&id).unwrap().target.origin(), "https://localhost:3000");
+        assert!(sup.tick("/p", 2).is_empty());
+        assert!(sup.tick("/p", 3).is_empty());
+        // Restarting is the caller's: the tunnel still runs.
+        assert_eq!(status(&sup, &id), Status::Live);
+        assert!(!h.killed.get());
+    }
+
+    #[test]
+    fn a_tls_origin_in_the_chunk_that_ends_the_tunnel_only_fails_it() {
+        let stderr = format!("{URL_LINE}\n{TLS_ORIGIN}");
+        let (mut sup, id, _) = start_target("3000", vec![chunk("", &stderr, Some(1))]);
+        assert_eq!(sup.tick("/p", 1), [Change::Live { id: id.clone() }, Change::Failed { id: id.clone() }]);
+        assert_eq!(status(&sup, &id), Status::Failed);
+        // Retry starts it over https.
+        assert_eq!(sup.tunnel(&id).unwrap().target.origin(), "https://localhost:3000");
+    }
+
+    #[test]
+    fn use_https_switches_the_target_and_ignores_unknown_tunnels() {
+        let mut sup = Supervisor::default();
+        let id = sup.restore("/p", restored("http://localhost:3001"));
+        sup.use_https(&id);
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!((t.target.origin(), t.status), ("https://localhost:3001".into(), Status::Stopped));
+        sup.use_https("t9");
+    }
+
+    #[test]
+    fn a_tls_origin_of_a_remote_or_https_target_changes_nothing() {
+        for (target, origin) in [
+            ("http://example.com:8080", "http://example.com:8080"),
+            ("https://localhost:3000", "https://localhost:3000"),
+        ] {
+            let (mut sup, id, _) = start_target(target, vec![chunk("", TLS_ORIGIN, None)]);
+            let changes = sup.tick("/p", 1);
+            assert!(!changes.contains(&Change::TlsOrigin { id: id.clone() }), "{target}");
+            assert_eq!(sup.tunnel(&id).unwrap().target.origin(), origin);
+        }
     }
 
     #[test]

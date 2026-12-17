@@ -381,6 +381,10 @@ mod tests {
         assert_eq!(http, "port create abcd1234.euw -p 5173 --protocol http --nologo");
         let https = args(&port_create("abcd1234.euw", &parse("https://localhost:8443").unwrap())).join(" ");
         assert_eq!(https, "port create abcd1234.euw -p 8443 --protocol https --nologo");
+        // A local https server (detected or typed) is shared over https: the service
+        // connects to it with TLS and devtunnel has no flag to skip its certificate check.
+        let detected = args(&port_create("t.euw", &parse("https://localhost:5173").unwrap())).join(" ");
+        assert_eq!(detected, "port create t.euw -p 5173 --protocol https --nologo");
     }
 
     #[test]

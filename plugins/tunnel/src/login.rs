@@ -324,6 +324,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tunnel_that_waited_for_the_sign_in_is_probed_when_it_starts() {
+        let target = crate::target::parse("5173").unwrap();
+        let (provider, visibility) = (ProviderId::DevTunnels, crate::tunnel::Visibility::Private);
+        let new = NewTunnel { project: ROOT.into(), target, provider, visibility, keep_url: false, from_window: true };
+        let (host, mut plugin) = left_over(vec![chunk("", "", Some(0))], Pending::Start(new));
+        let host = host.with_capabilities(&["project.read", "storage", "events", "process:devtunnel", "net:localhost"]);
+        host.on_fetch(|_| Err(Error::Failed("received fatal alert: HandshakeFailure".into())));
+        assert!(!plugin.poll_sign_in(&host.invocation()));
+        assert_eq!(plugin.supervisor.tunnel("t1").unwrap().target.origin(), "https://localhost:5173");
+        assert_eq!(host.requests().len(), 1);
+    }
+
+    #[test]
     fn a_sign_in_still_running_refuses_another() {
         let (host, mut plugin) = left_over(Vec::new(), Pending::Nothing);
         let busy = Err(Error::Invalid(messages::SIGN_IN_BUSY.into()));

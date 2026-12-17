@@ -349,6 +349,7 @@ mod tests {
     #[test]
     fn https_targets() {
         assert_eq!(cmd("https://localhost:8443", Visibility::Tailnet, 443)[3], "https+insecure://localhost:8443");
+        assert_eq!(cmd("https://localhost:5173", Visibility::Public, 443)[3], "https+insecure://localhost:5173");
         assert_eq!(cmd("https://[::1]:9000", Visibility::Tailnet, 443)[3], "https+insecure://[::1]:9000");
         assert_eq!(cmd("https://example.com", Visibility::Tailnet, 443)[3], "https://example.com:443");
     }

@@ -16,6 +16,8 @@ Usage
 6. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
 7. Each project's tunnels are remembered (name, target, provider and options, not their links or output): after an IDE restart they are back in the Tunnels window, stopped. A tunnel with **Start when the project opens** starts by itself for the projects open when the IDE starts, and for a project opened later on its first use (a command or the Tunnels window). Removing a tunnel forgets it.
 
+HTTPS dev servers (self-signed or mkcert) work too: right before a tunnel to a `localhost` or `127.0.0.1` port starts (also on **Retry**, when it starts with the project and after an edit), the plugin checks whether the server uses https and then connects over https. Or type `https://localhost:<port>`.
+
 Anyone with a tunnel's link can open it. A cloudflared `config.yml` with `ingress:` rules overrides `--url` (visitors get 404s), so the plugin warns when it finds one.
 
 Dev Tunnels
@@ -80,6 +82,7 @@ Permissions
 | `storage` | Remembers each project's tunnels, the last port and options you chose (per project), and the Dev Tunnels tunnels it created so it can reuse or delete them. |
 | `clipboard` | Copies a tunnel's public link when it's ready and from Copy Link. |
 | `events` | Stops a project's tunnels when the project closes. |
+| `net:localhost`, `net:127.0.0.1` | Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way. |
 | `process:cloudflared` (optional, high risk) | Runs cloudflared to open a quick tunnel to your local port. |
 | `process:devtunnel` (optional, high risk) | Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link. |
 | `process:tailscale` (optional, high risk) | Runs tailscale serve or funnel to share a port with your tailnet or the internet. |
