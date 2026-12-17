@@ -92,8 +92,9 @@ fn fix_name(fix: Fix) -> &'static str {
     match fix {
         Fix::OpenPermissions => "permissions",
         Fix::Install => "install",
-        // A tunnel's fix, not a provider's: the page has no button for it.
+        // Tunnels' fixes, not a provider's: the page has no button for them.
         Fix::SignIn => "sign-in",
+        Fix::EnableFeature => "enable",
     }
 }
 

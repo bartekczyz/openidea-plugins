@@ -59,19 +59,19 @@ fn error(title: String, body: &str, mut actions: Vec<NotificationAction>) -> Mes
     Message { level: NotificationLevel::Error, title, body: body.to_string(), actions }
 }
 
-/// The button of a fix. Signing in retries the tunnel `retry` afterwards.
+/// The button of a fix. Signing in retries the tunnel `retry` afterwards; the admin console
+/// link is the one tunnel `retry` printed.
 fn fix_button(fix: Fix, retry: Option<&str>, provider: &dyn Provider) -> NotificationAction {
+    let for_tunnel = |button: NotificationAction| match retry {
+        Some(id) => button.argument(id),
+        None => button,
+    };
     match fix {
         Fix::OpenPermissions => NotificationAction::new(messages::OPEN_PERMISSIONS, "open-permissions"),
         Fix::Install => NotificationAction::new(messages::install(provider.program()), "install-cli")
             .argument(provider.id().as_str()),
-        Fix::SignIn => {
-            let button = NotificationAction::new(messages::SIGN_IN, "sign-in");
-            match retry {
-                Some(id) => button.argument(id),
-                None => button,
-            }
-        }
+        Fix::SignIn => for_tunnel(NotificationAction::new(messages::SIGN_IN, "sign-in")),
+        Fix::EnableFeature => for_tunnel(NotificationAction::new(messages::OPEN_ADMIN_CONSOLE, "open-admin")),
     }
 }
 
@@ -196,6 +196,19 @@ mod tests {
         );
         let m = failed("x", "b", None, &[Fix::SignIn], dt);
         assert_eq!(m.actions, [NotificationAction::new("Sign In to Dev Tunnels", "sign-in")]);
+    }
+
+    #[test]
+    fn enable_feature_opens_the_admin_console_of_the_tunnel() {
+        let ts = provider(ProviderId::Tailscale);
+        let m = failed("x", "b", Some("t4"), &[Fix::EnableFeature], ts);
+        assert_eq!(
+            m.actions,
+            [
+                NotificationAction::new("Retry", "retry").argument("t4"),
+                NotificationAction::new("Open Admin Console", "open-admin").argument("t4"),
+            ]
+        );
     }
 
     #[test]

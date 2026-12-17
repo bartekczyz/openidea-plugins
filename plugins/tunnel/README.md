@@ -1,7 +1,7 @@
 Tunnel
 ======
 
-Port forwarding for localhost: forward a local port (or a local URL) through a secure tunnel and get a public HTTPS link to share. Show a dev server to a teammate, test a webhook or open your app on a phone, ngrok-style, without leaving the IDE. Uses Cloudflare Tunnel quick tunnels (`cloudflared`, free, no account) or Microsoft Dev Tunnels (`devtunnel`, private, organization or public links that can keep their URL): run **Forward a Port...**, enter `3000` or `localhost:5173`, pick the provider, and the link is copied to your clipboard.
+Port forwarding for localhost: forward a local port (or a local URL) through a secure tunnel and get a public HTTPS link to share. Show a dev server to a teammate, test a webhook or open your app on a phone, ngrok-style, without leaving the IDE. Uses Cloudflare Tunnel quick tunnels (`cloudflared`, free, no account), Microsoft Dev Tunnels (`devtunnel`, private, organization or public links that can keep their URL) or Tailscale serve and Funnel (`tailscale`, links for your tailnet or the internet): run **Forward a Port...**, enter `3000` or `localhost:5173`, pick the provider, and the link is copied to your clipboard.
 
 An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin. The provider code is a small trait, so other tunnel CLIs can follow.
 
@@ -9,7 +9,7 @@ Usage
 -----
 
 1. Start your dev server, then run **Forward a Port...** from the **Tools** menu or Find Action.
-2. Enter a port (`5173`), `host:port` or an `http(s)` URL (`https://localhost:8443`), then pick **Cloudflare** or **Dev Tunnels** (the last one you used comes first). With Cloudflare the plugin runs `cloudflared tunnel --no-autoupdate --url <target>` from the project folder; Dev Tunnels is below.
+2. Enter a port (`5173`), `host:port` or an `http(s)` URL (`https://localhost:8443`), then pick **Cloudflare**, **Dev Tunnels** or **Tailscale** (the last one you used comes first). With Cloudflare the plugin runs `cloudflared tunnel --no-autoupdate --url <target>` from the project folder; Dev Tunnels and Tailscale are below.
 3. When cloudflared prints its URL (usually within seconds), a notification shows it, with **Copy Link** and **Open in Browser**. The link is already on the clipboard.
 4. If the tunnel fails or prints no URL within 30 seconds, the notification says why and offers **Retry**, plus **Open Permissions** or **Install cloudflared** when that is the fix.
 5. With `lsof` allowed, the ports your own programs listen on are suggested: **Forward a Port...** first offers them (with the process name, skipping ports already forwarded) next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
@@ -33,7 +33,23 @@ A new tunnel runs `devtunnel create`, `devtunnel port create <id>`, for Tenant `
 
 Visitors of a Dev Tunnels link see an anti-phishing page on their first visit. Microsoft deletes tunnels unused for 30 days: a kept tunnel that expired is forgotten, and Retry creates a new one (with a new URL).
 
-Requirements: OpenIDEA with plugin API 1.22 or newer (0.1.59+) and `cloudflared` on PATH ([install](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)) or `devtunnel` on PATH ([install](https://learn.microsoft.com/azure/developer/dev-tunnels/get-started)).
+Tailscale
+---------
+
+Tailscale shares a target through this machine's Tailscale node with `tailscale serve` (tailnet) or `tailscale funnel` (internet), always in the foreground: the plugin never uses `--bg`, so stopping the tunnel (or closing the project) removes the share. Tailscale must be running and signed in. After the provider, pick:
+
+- **Who can open the link**: **Tailnet** (people and devices in your tailnet) or **Public** (anyone with the link, through Funnel).
+- **Tunnel URL**: **New URL each time** (any free HTTPS port) or **Keep the same URL** (the same HTTPS port the next time you share the same target from this project, also after an IDE restart, when it is free).
+
+Each pick remembers your last choice per project; the Tunnels window's Forward form uses them (Tailnet and a new URL at first). The plugin runs `tailscale serve --https=<port> <target>` or `tailscale funnel --https=<port> <target>` from the project folder; a local `https://` target is served as `https+insecure://` (dev servers have self-signed certificates). The link is `https://<machine>.<tailnet>.ts.net` plus `:<port>` unless the port is 443.
+
+Ports: every Tailscale tunnel needs its own HTTPS port on the node. Funnel allows only 443, 8443 and 10000, so at most three Public tunnels run at once; Tailnet tunnels take those first, then 8444 to 8499. When no port is free the start is refused and says so. When another Tailscale config already serves a port (`listener already exists for port`), the failure says how to turn it off, and **Retry** picks another port.
+
+Funnel and HTTPS must be enabled for your tailnet. When they are not, Tailscale prints a link to the admin console: the notification shows it and offers **Open Admin Console**; enable the feature there, then **Retry**. When Tailscale is not running or not signed in, the notification says so and offers **Retry**.
+
+On a Mac with the App Store app, the CLI is inside the app: use the app's Install CLI option, or allow `process:tailscale` with `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. The App Store app refuses targets on other machines (not `localhost`).
+
+Requirements: OpenIDEA with plugin API 1.22 or newer (0.1.59+) and `cloudflared` on PATH ([install](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)) `devtunnel` on PATH ([install](https://learn.microsoft.com/azure/developer/dev-tunnels/get-started)) or `tailscale` ([install](https://tailscale.com/download)).
 
 Commands
 --------
@@ -42,7 +58,7 @@ Commands
 |---|---|
 | **Forward a Port...** (Tools menu) | Offers the ports your programs listen on, or asks for a port or URL, and opens a tunnel to it. |
 | **Stop All Tunnels** | Stops every tunnel of the current project. |
-| Copy Tunnel URL, Open Tunnel URL, Retry Tunnel, Sign In to Dev Tunnels, Open Tunnel Permissions, Install Tunnel CLI | Hidden: the buttons of the notifications. |
+| Copy Tunnel URL, Open Tunnel URL, Retry Tunnel, Sign In to Dev Tunnels, Open Tailscale Admin Console, Open Tunnel Permissions, Install Tunnel CLI | Hidden: the buttons of the notifications. |
 
 Limits
 ------
@@ -65,10 +81,11 @@ Permissions
 | `events` | Stops a project's tunnels when the project closes. |
 | `process:cloudflared` (optional, high risk) | Runs cloudflared to open a quick tunnel to your local port. |
 | `process:devtunnel` (optional, high risk) | Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link. |
+| `process:tailscale` (optional, high risk) | Runs tailscale serve or funnel to share a port with your tailnet or the internet. |
 | `process:lsof` (optional) | Lists the ports your own programs listen on, to suggest them when you forward a port. |
 | `fs.read:` cloudflared config folders (optional) | Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves. |
 
-Without the optional permissions the plugin still works where it can: a refused `process:cloudflared` or `process:devtunnel` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, and skipping the config folders only disables the ingress warning.
+Without the optional permissions the plugin still works where it can: a refused `process:cloudflared`, `process:devtunnel` or `process:tailscale` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, and skipping the config folders only disables the ingress warning.
 
 Development
 -----------
@@ -83,7 +100,7 @@ openidea-plugin build           # -> dist/plugin.wasm, validated like an install
 openidea-plugin link            # load this folder: Settings › Plugins › Review Permissions… › Allow
 ~~~
 
-Layout: `src/target.rs`, `provider.rs`, `cloudflare.rs`, `devtunnel.rs`, `failure.rs`, `tunnel.rs`, `supervisor.rs`, `timer.rs` and `notify.rs` are logic without IDE calls (the supervisor runs over a `TunnelProcess` trait); `src/lib.rs`, `picks.rs`, `store.rs`, `login.rs`, `cleanup.rs` and `host_child.rs` talk to the IDE through the `openidea-plugin` SDK (the sign-in and deletion state machines in `login.rs` and `cleanup.rs` are unit tested over fakes). `tests/fixtures/cloudflared-quick-tunnel.stderr` is reconstructed from upstream cloudflared's output format, and the `devtunnel-*` fixtures from Microsoft's docs and issues: neither CLI was installed when they were recorded, so re-record them from real runs when you can.
+Layout: `src/target.rs`, `provider.rs`, `cloudflare.rs`, `devtunnel.rs`, `tailscale.rs`, `failure.rs`, `tunnel.rs`, `supervisor.rs`, `timer.rs` and `notify.rs` are logic without IDE calls (the supervisor runs over a `TunnelProcess` trait); `src/lib.rs`, `picks.rs`, `store.rs`, `login.rs`, `cleanup.rs` and `host_child.rs` talk to the IDE through the `openidea-plugin` SDK (the sign-in and deletion state machines in `login.rs` and `cleanup.rs` are unit tested over fakes). `tests/fixtures/cloudflared-quick-tunnel.stderr` is reconstructed from upstream cloudflared's output format, the `devtunnel-*` fixtures from Microsoft's docs and issues, and the `tailscale-*` fixtures from the tailscale source: none of these CLIs was installed when they were recorded, so re-record them from real runs when you can.
 
 License
 -------

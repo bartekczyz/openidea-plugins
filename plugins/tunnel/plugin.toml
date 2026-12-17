@@ -1,7 +1,7 @@
 id = "bartek.tunnel"
 name = "Tunnel"
 version = "0.1.0"
-description = "Port forwarding for localhost: forward a local port (or a local URL) through a secure tunnel and get a public HTTPS link to share. Show a dev server to a teammate, test a webhook or open your app on a phone, ngrok-style, without leaving the IDE. Uses Cloudflare Tunnel quick tunnels (cloudflared, free, no account) or Microsoft Dev Tunnels (devtunnel, private, organization or public links that can keep their URL): run \"Forward a Port...\", enter 3000 or localhost:5173, pick the provider, and the link is copied to your clipboard."
+description = "Port forwarding for localhost: forward a local port (or a local URL) through a secure tunnel and get a public HTTPS link to share. Show a dev server to a teammate, test a webhook or open your app on a phone, ngrok-style, without leaving the IDE. Uses Cloudflare Tunnel quick tunnels (cloudflared, free, no account), Microsoft Dev Tunnels (devtunnel, private, organization or public links that can keep their URL) or Tailscale serve and Funnel (tailscale, links for your tailnet or the internet): run \"Forward a Port...\", enter 3000 or localhost:5173, pick the provider, and the link is copied to your clipboard."
 authors = ["Bartek Czyż"]
 license = "Apache-2.0"
 homepage = "https://github.com/bartekczyz/openidea-plugins/tree/main/plugins/tunnel"
@@ -18,6 +18,7 @@ optional = [
   "process:cloudflared",
   "process:devtunnel",
   "process:lsof",
+  "process:tailscale",
   "fs.read:~/.cloudflared",
   "fs.read:~/.cloudflare-warp",
   "fs.read:~/cloudflare-warp",
@@ -33,6 +34,7 @@ optional = [
 "process:cloudflared" = "Runs cloudflared to open a quick tunnel to your local port."
 "process:devtunnel" = "Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link."
 "process:lsof" = "Lists the ports your own programs listen on, to suggest them when you forward a port."
+"process:tailscale" = "Runs tailscale serve or funnel to share a port with your tailnet or the internet."
 "fs.read:~/.cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/.cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
@@ -77,6 +79,11 @@ hidden = true
 [[contributes.commands]]
 id = "sign-in"
 title = "Sign In to Dev Tunnels"
+hidden = true
+
+[[contributes.commands]]
+id = "open-admin"
+title = "Open Tailscale Admin Console"
 hidden = true
 
 [[contributes.commands]]

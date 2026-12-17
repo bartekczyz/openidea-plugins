@@ -81,6 +81,8 @@ pub(crate) const OPEN_IN_BROWSER: &str = "Open in Browser";
 pub(crate) const RETRY: &str = "Retry";
 pub(crate) const OPEN_PERMISSIONS: &str = "Open Permissions";
 pub(crate) const SIGN_IN: &str = "Sign In to Dev Tunnels";
+pub(crate) const OPEN_ADMIN_CONSOLE: &str = "Open Admin Console";
+pub const NO_ADMIN_LINK: &str = "That tunnel has no Tailscale admin console link.";
 
 pub(crate) const PROVIDER_PROMPT: &str = "Share with";
 pub(crate) const CLOUDFLARE_NOTE: &str = "Public link, new URL each time, no account";
@@ -111,7 +113,9 @@ pub(crate) fn no_free_port(v: Visibility) -> String {
             "All HTTPS ports Tailscale Funnel allows (443, 8443, 10000) are in use. Stop a Tailscale tunnel first."
                 .into()
         }
-        _ => "All HTTPS ports for Tailscale tunnels are in use. Stop a Tailscale tunnel first.".into(),
+        Visibility::Tailnet | Visibility::Private | Visibility::Tenant => {
+            "All HTTPS ports for Tailscale tunnels are in use. Stop a Tailscale tunnel first.".into()
+        }
     }
 }
 
@@ -123,6 +127,8 @@ pub(crate) const TAILNET: (&str, &str) = ("Tailnet", "People and devices in your
 pub(crate) const KEEP_PROMPT: &str = "Tunnel URL";
 pub(crate) const NEW_URL: (&str, &str) = ("New URL each time", "The tunnel is deleted when it stops");
 pub(crate) const KEEP_URL: (&str, &str) = ("Keep the same URL", "Reuse this tunnel next time");
+pub(crate) const TAILSCALE_NEW_URL: &str = "Use any free HTTPS port";
+pub(crate) const TAILSCALE_KEEP_URL: &str = "Reuse the same HTTPS port next time";
 
 pub(crate) const SIGN_IN_PROMPT: &str = "Sign in to Dev Tunnels with";
 pub(crate) const MICROSOFT: &str = "Microsoft account or Entra ID";

@@ -10,7 +10,7 @@ pub struct Tailscale;
 
 pub const PROGRAM: &str = "tailscale";
 /// The HTTPS ports Funnel allows.
-pub const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
+const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
 const NOT_RUNNING: [&str; 5] = [
     "Failed to connect to local Tailscale daemon",
     "failed to connect to local Tailscale service",
@@ -64,8 +64,12 @@ impl Provider for Tailscale {
     fn visibility_note(&self, v: Visibility) -> &'static str {
         match v {
             Visibility::Public => PUBLIC_LINK_NOTE,
-            _ => TAILNET_LINK_NOTE,
+            Visibility::Tailnet | Visibility::Private | Visibility::Tenant => TAILNET_LINK_NOTE,
         }
+    }
+
+    fn keeps_url(&self) -> bool {
+        true
     }
 
     fn output_failure(&self, line: &str, v: Visibility) -> Option<String> {
@@ -99,7 +103,9 @@ impl Launch for Serve {
 fn allowed(v: Visibility) -> Vec<u16> {
     match v {
         Visibility::Public => FUNNEL_PORTS.to_vec(),
-        _ => FUNNEL_PORTS.into_iter().chain(8444..=8499).collect(),
+        Visibility::Tailnet | Visibility::Private | Visibility::Tenant => {
+            FUNNEL_PORTS.into_iter().chain(8444..=8499).collect()
+        }
     }
 }
 
@@ -148,8 +154,6 @@ fn link_in(line: &str) -> Option<&str> {
 }
 
 /// The admin console link in the output of a tunnel that needs Funnel or HTTPS enabled.
-// Unused until the provider flow offers the enable link.
-#[allow(dead_code)]
 pub fn enable_link(lines: &[String]) -> Option<String> {
     lines.iter().find_map(|line| link_in(line)).map(str::to_string)
 }
@@ -166,7 +170,7 @@ fn output_failure(line: &str, v: Visibility) -> Option<String> {
     if let Some(link) = link_in(line) {
         return Some(match v {
             Visibility::Public => messages::enable_funnel(link),
-            _ => messages::enable_https(link),
+            Visibility::Tailnet | Visibility::Private | Visibility::Tenant => messages::enable_https(link),
         });
     }
     if NOT_RUNNING.iter().any(|m| line.contains(m)) {
@@ -261,6 +265,7 @@ mod tests {
         assert_eq!(p.visibility_note(Visibility::Tailnet), "Only people and devices in your tailnet can open it.");
         assert_eq!(p.visibility_note(Visibility::Public), "Anyone with this link can open it.");
         assert!(!p.local_only());
+        assert!(p.keeps_url());
     }
 
     #[test]

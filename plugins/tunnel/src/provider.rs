@@ -163,6 +163,7 @@ mod tests {
         assert_eq!(p.name(), "Cloudflare");
         assert_eq!(p.visibilities(), [Visibility::Public]);
         assert!(!p.local_only());
+        assert!(!p.keeps_url());
         assert_eq!(p.visibility_note(Visibility::Public), "Anyone with this link can open it.");
     }
 

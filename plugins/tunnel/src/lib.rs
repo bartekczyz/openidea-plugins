@@ -57,6 +57,8 @@ pub struct TunnelPlugin {
     /// Listening ports found when a project's form or picker last opened, by project root.
     /// A project absent has none found (not detected yet, or `lsof` is unavailable).
     detected: HashMap<String, Vec<ListeningPort>>,
+    /// HTTPS ports another Tailscale serve config holds, learned from failed tunnels.
+    busy_ports: HashSet<u16>,
     clock: fn() -> u64,
 }
 
@@ -133,6 +135,7 @@ impl TunnelPlugin {
             deletions: Deletions::default(),
             signing_in: None,
             detected: HashMap::new(),
+            busy_ports: HashSet::new(),
             clock,
         }
     }
@@ -188,10 +191,11 @@ impl TunnelPlugin {
     fn start_tunnel(&mut self, ctx: &Invocation, project: &Project, new: NewTunnel) -> Result<String, Error> {
         let (root, provider_id) = (new.project.clone(), new.provider);
         self.reap_at_limit(ctx);
-        let launch = self.launch(&root, &new.target, provider_id, new.visibility, new.keep_url);
+        let launch = self.launch(&root, &new.target, provider_id, new.visibility, new.keep_url)?;
         let started = self.supervisor.start(new, launch, (self.clock)(), |command| spawn(project, command));
         self.note_availability(provider_id, started.as_ref().err());
         let id = started?;
+        self.remember_port(&id);
         self.schedule_poll(Some(project), &root, &id)?;
         if provider_id == ProviderId::Cloudflare {
             warn_about_config(project);
@@ -208,11 +212,15 @@ impl TunnelPlugin {
         let (visibility, keep_url) = (tunnel.visibility, tunnel.keep_url);
         let project = project_for(&root, ctx).ok_or_else(no_tunnel)?;
         self.reap_at_limit(ctx);
-        let launch = self.launch(&root, &target, provider_id, visibility, keep_url);
-        let started = self.supervisor.retry(id, launch, (self.clock)(), |command| spawn(&project, command));
+        let started = self
+            .launch(&root, &target, provider_id, visibility, keep_url)
+            .and_then(|launch| self.supervisor.retry(id, launch, (self.clock)(), |command| spawn(&project, command)));
         self.note_availability(provider_id, started.as_ref().err());
         match started {
-            Ok(id) => self.keep_polling(Some(&project), &root, &id),
+            Ok(id) => {
+                self.remember_port(&id);
+                self.keep_polling(Some(&project), &root, &id);
+            }
             Err(error) => report_failure(Some(&project), &target.label(), &error, Some(id), provider_id),
         }
         Ok(None)
@@ -233,7 +241,10 @@ impl TunnelPlugin {
         let restarted = self.supervisor.restart(id, launch, (self.clock)(), spawn, |e| classify(e, program));
         self.note_availability(provider_id, restarted.as_ref().err());
         match restarted {
-            Ok(id) => self.keep_polling(Some(project), root, &id),
+            Ok(id) => {
+                self.remember_port(&id);
+                self.keep_polling(Some(project), root, &id);
+            }
             Err(error) => {
                 self.forget_timer(root, id);
                 report_failure(Some(project), &target.label(), &error, Some(id), provider_id);
@@ -252,19 +263,37 @@ impl TunnelPlugin {
     }
 
     /// How a tunnel comes up. A kept Dev Tunnels tunnel hosts the project's kept tunnel for the
-    /// same target that no running tunnel hosts, when there is one (see `store::reuse`).
-    fn launch(&self, root: &str, target: &Target, id: ProviderId, v: Visibility, keep: bool) -> Box<dyn Launch> {
-        match id {
+    /// same target that no running tunnel hosts, when there is one (see `store::reuse`). A Tailscale tunnel gets a
+    /// free HTTPS port, the one it kept when it can; with none free the start is refused.
+    fn launch(
+        &self,
+        root: &str,
+        target: &Target,
+        id: ProviderId,
+        v: Visibility,
+        keep: bool,
+    ) -> Result<Box<dyn Launch>, Error> {
+        Ok(match id {
             ProviderId::Cloudflare => Cloudflare.launch(target),
             ProviderId::DevTunnels => {
                 let existing = keep.then(|| store::reuse(root, &target.origin(), v, |id| self.hosts(id))).flatten();
                 Box::new(Setup::new(target.clone(), v, existing))
             }
             ProviderId::Tailscale => {
-                let port = tailscale::assign_port(v, &self.supervisor.tailscale_ports_in_use(), None)
-                    .unwrap_or(tailscale::FUNNEL_PORTS[0]);
+                let mut used = self.supervisor.tailscale_ports_in_use();
+                used.extend(&self.busy_ports);
+                let kept = keep.then(|| store::kept_port(root, &target.origin())).flatten();
+                let port = tailscale::assign_port(v, &used, kept).map_err(Error::Invalid)?;
                 Box::new(tailscale::Serve::new(target, v, port))
             }
+        })
+    }
+
+    /// Remembers the HTTPS port of a kept Tailscale tunnel that just started.
+    fn remember_port(&self, id: &str) {
+        let Some(t) = self.supervisor.tunnel(id) else { return };
+        if let (ProviderId::Tailscale, true, Some(port)) = (t.provider, t.keep_url, t.https_port) {
+            store::save_port(&t.project, &t.target.origin(), port);
         }
     }
 
@@ -372,6 +401,12 @@ impl TunnelPlugin {
         Ok(())
     }
 
+    /// Opens the admin console page a failed Tailscale tunnel printed to enable Funnel or HTTPS.
+    fn open_admin(&self, ctx: &Invocation, id: &str) -> Result<(), Error> {
+        let link = failure::admin_link(self.tunnel_in(ctx, id)?);
+        host::open_url(&link.ok_or_else(|| Error::NotFound(messages::NO_ADMIN_LINK.into()))?)
+    }
+
     fn url_of(&self, ctx: &Invocation, id: Option<&str>) -> Result<String, Error> {
         let tunnel = self.tunnel_in(ctx, id.unwrap_or_default())?;
         tunnel.url.clone().ok_or_else(no_tunnel)
@@ -442,6 +477,7 @@ impl TunnelPlugin {
                 }
             }
             Change::Failed { .. } => {
+                self.busy_ports.extend(failure::busy_ports(tunnel));
                 // Before `announce_failed` forgets a kept tunnel that is gone: deleting it is moot.
                 self.delete_remote(id, project.as_ref());
                 self.announce_failed(project.as_ref(), id);
@@ -489,6 +525,7 @@ impl Plugin for TunnelPlugin {
             "sign-in" => self.sign_in_command(ctx, arg),
             "copy-url" => self.url_of(ctx, arg).and_then(|url| host::copy_to_clipboard(&url)).map(|()| None),
             "open-url" => self.url_of(ctx, arg).and_then(|url| host::open_url(&url)).map(|()| None),
+            "open-admin" => self.open_admin(ctx, arg.unwrap_or_default()).map(|()| None),
             "open-permissions" => host::open_permissions().map(|()| None),
             "install-cli" => open_install_page(arg).map(|()| None),
             "show" => host::reveal_view(VIEW).map(|()| None),
@@ -529,3 +566,149 @@ fn open_install_page(provider_id: Option<&str>) -> Result<(), Error> {
 }
 
 register_plugin!(TunnelPlugin, views);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::Step;
+    use openidea_plugin::NotificationAction;
+    use openidea_plugin::host::Chunk;
+    use openidea_plugin::mock::MockHost;
+
+    const ROOT: &str = "/project";
+    // Reconstructed from the tailscale source, not recorded.
+    const BUSY: &str = "sending serve config: updating config: listener already exists for port 443\n";
+    const ENABLE_LINK: &str = "https://login.tailscale.com/f/funnel?node=nABC123CNTRL";
+
+    /// A tailscale that prints `stdout` and `stderr` on the first poll and keeps running.
+    struct Prints(Option<(&'static str, &'static str)>);
+
+    impl TunnelProcess for Prints {
+        fn poll(&mut self) -> Result<Chunk, Error> {
+            let (stdout, stderr) = self.0.take().unwrap_or_default();
+            Ok(Chunk { stdout: stdout.into(), stderr: stderr.into(), status: None })
+        }
+
+        fn kill(&mut self) {}
+    }
+
+    fn ide() -> (MockHost, TunnelPlugin) {
+        let caps = ["project.read", "storage", "clipboard", "events", "process:tailscale"];
+        (MockHost::install().with_capabilities(&caps), TunnelPlugin::with_clock(|| 0))
+    }
+
+    fn new_tunnel(target: &str, visibility: Visibility) -> NewTunnel {
+        let target = target::parse(target).unwrap();
+        NewTunnel {
+            project: ROOT.into(),
+            target,
+            provider: ProviderId::Tailscale,
+            visibility,
+            keep_url: false,
+            from_window: true,
+        }
+    }
+
+    /// Starts a Tailscale tunnel whose child prints `output` (stdout, stderr), then polls it once.
+    fn start_failing(
+        plugin: &mut TunnelPlugin,
+        host: &MockHost,
+        v: Visibility,
+        output: (&'static str, &'static str),
+    ) -> String {
+        let new = new_tunnel("5173", v);
+        let launch = plugin.launch(ROOT, &new.target, new.provider, v, false).unwrap();
+        let id = plugin.supervisor.start(new, launch, 0, |_| Ok(Box::new(Prints(Some(output))))).unwrap();
+        assert!(!plugin.poll_tunnel(&id, &host.invocation()));
+        id
+    }
+
+    fn command_of(plugin: &TunnelPlugin, target: &str, v: Visibility) -> (Vec<String>, Option<u16>) {
+        let mut launch = plugin.launch(ROOT, &target::parse(target).unwrap(), ProviderId::Tailscale, v, false).unwrap();
+        let Ok(Step::Host(command)) = launch.next(None) else { panic!("a host step") };
+        (std::iter::once(command.program).chain(command.args).collect(), launch.https_port())
+    }
+
+    #[test]
+    fn tailscale_launches_serve_or_funnel_on_a_free_port() {
+        let (_host, plugin) = ide();
+        let (args, port) = command_of(&plugin, "5173", Visibility::Tailnet);
+        assert_eq!(args, ["tailscale", "serve", "--https=443", "http://localhost:5173"]);
+        assert_eq!(port, Some(443));
+        let (args, _) = command_of(&plugin, "3000", Visibility::Public);
+        assert_eq!(args, ["tailscale", "funnel", "--https=443", "http://localhost:3000"]);
+    }
+
+    #[test]
+    fn a_busy_port_is_skipped_on_retry() {
+        let (host, mut plugin) = ide();
+        let id = start_failing(&mut plugin, &host, Visibility::Tailnet, ("", BUSY));
+        assert_eq!(plugin.supervisor.tunnel(&id).unwrap().https_port, Some(443));
+        let errors = host.project_notifications();
+        assert!(errors[0].1.notification.body.starts_with("HTTPS port 443 is already served"));
+        assert_eq!(errors[0].1.actions, [NotificationAction::new("Retry", "retry").argument(&id)]);
+
+        assert_eq!(plugin.retry(&host.invocation(), &id), Ok(None));
+        assert_eq!(plugin.supervisor.tunnel(&id).unwrap().https_port, Some(8443));
+        // A new tunnel skips it too.
+        assert_eq!(command_of(&plugin, "3000", Visibility::Public).1, Some(10000));
+    }
+
+    #[test]
+    fn a_retry_with_no_free_port_is_refused_without_spawning() {
+        let (host, mut plugin) = ide();
+        plugin.busy_ports.extend([8443, 10000]);
+        let id = start_failing(&mut plugin, &host, Visibility::Public, ("", BUSY));
+        assert_eq!(plugin.retry(&host.invocation(), &id), Ok(None));
+        assert!(!plugin.supervisor.is_running(&id));
+        let (_, last) = host.project_notifications().pop().unwrap();
+        assert_eq!(last.notification.body, messages::no_free_port(Visibility::Public));
+        assert_eq!(last.actions, [NotificationAction::new("Retry", "retry").argument(&id)]);
+    }
+
+    #[test]
+    fn an_enable_link_opens_the_admin_console() {
+        let (host, mut plugin) = ide();
+        let stdout = "\nFunnel is not enabled on your tailnet.\n\n         https://login.tailscale.com/f/funnel?node=nABC123CNTRL\n\n";
+        let id = start_failing(&mut plugin, &host, Visibility::Public, (stdout, ""));
+        let (_, failed) = host.project_notifications().pop().unwrap();
+        assert_eq!(failed.notification.body, messages::enable_funnel(ENABLE_LINK));
+        assert_eq!(
+            failed.actions,
+            [
+                NotificationAction::new("Retry", "retry").argument(&id),
+                NotificationAction::new("Open Admin Console", "open-admin").argument(&id),
+            ]
+        );
+        assert_eq!(plugin.run_command("open-admin", &host.invocation(), Some(&id)), Ok(None));
+        assert_eq!(host.opened_urls(), [ENABLE_LINK]);
+    }
+
+    #[test]
+    fn not_running_offers_only_retry() {
+        let (host, mut plugin) = ide();
+        let id = start_failing(&mut plugin, &host, Visibility::Tailnet, ("", "Tailscale is stopped.\n"));
+        let (_, failed) = host.project_notifications().pop().unwrap();
+        assert_eq!(failed.notification.body, messages::TAILSCALE_NOT_RUNNING);
+        assert_eq!(failed.actions, [NotificationAction::new("Retry", "retry").argument(&id)]);
+        let none = plugin.run_command("open-admin", &host.invocation(), Some(&id));
+        assert_eq!(none, Err(Error::NotFound(messages::NO_ADMIN_LINK.into())));
+        assert!(host.opened_urls().is_empty());
+    }
+
+    #[test]
+    fn a_missing_tailscale_mentions_the_app_store_cli() {
+        let (host, _plugin) = ide();
+        let project = host.invocation().project().unwrap();
+        let error = Error::Failed(
+            "process:tailscale: `tailscale` was not found on PATH when this permission was allowed.".into(),
+        );
+        report_failure(Some(&project), "localhost:5173", &error, None, ProviderId::Tailscale);
+        let (_, failed) = host.project_notifications().pop().unwrap();
+        assert!(failed.notification.body.ends_with(messages::TAILSCALE_APP_CLI), "{}", failed.notification.body);
+        assert_eq!(
+            failed.actions[0],
+            NotificationAction::new("Install tailscale", "install-cli").argument("tailscale")
+        );
+    }
+}

@@ -1,0 +1,168 @@
+//! Sharing with Tailscale serve and Funnel, through the mock IDE. Mock children never exit or
+//! print a URL, so output handling is covered by the supervisor's and the plugin's unit tests;
+//! the HTTPS port each tunnel got shows in the ports kept tunnels store.
+
+mod common;
+
+use common::Ide;
+use openidea_plugin::{Error, NotificationAction};
+use serde_json::{Value, json};
+use tunnel::messages::{NO_ADMIN_LINK, NO_TUNNEL};
+
+const CAPABILITIES: [&str; 5] = ["project.read", "storage", "clipboard", "events", "process:tailscale"];
+const FUNNEL_FULL: &str =
+    "All HTTPS ports Tailscale Funnel allows (443, 8443, 10000) are in use. Stop a Tailscale tunnel first.";
+
+fn ide() -> Ide {
+    Ide::with_capabilities(&CAPABILITIES)
+}
+
+fn stored(ide: &Ide, prefix: &str) -> Vec<String> {
+    ide.host.storage().into_iter().filter(|(k, _)| k.starts_with(prefix)).map(|(_, v)| v).collect()
+}
+
+/// The HTTPS port stored for the kept tunnel to `origin`.
+fn kept_port(ide: &Ide, origin: &str) -> Option<String> {
+    let key = |k: &String| k.starts_with("tailscale-port:") && k.ends_with(&format!(":{origin}"));
+    ide.host.storage().into_iter().find(|(k, _)| key(k)).map(|(_, v)| v)
+}
+
+fn poll_timers(ide: &Ide) -> usize {
+    ide.host.timers().keys().filter(|id| id.starts_with("poll:")).count()
+}
+
+#[test]
+fn forward_starts_a_tunnel_and_remembers_the_choices() {
+    let mut ide = ide();
+    assert_eq!(ide.forward_with(&["5173", "tailscale", "tailnet", "new"]), Ok(None));
+    assert_eq!(poll_timers(&ide), 1);
+    assert!(ide.errors().is_empty());
+    assert!(ide.host.process_runs().is_empty(), "no setup command");
+    assert_eq!(stored(&ide, "last-provider:"), ["tailscale"]);
+    assert_eq!(stored(&ide, "tailscale-visibility:"), ["tailnet"]);
+    assert_eq!(stored(&ide, "tailscale-keep:"), ["new"]);
+    assert!(stored(&ide, "tailscale-port:").is_empty(), "a tunnel not kept stores no port");
+    let row = ide.last_state()["tunnels"][0].clone();
+    assert_eq!((row["provider"].as_str(), row["visibility"].as_str()), (Some("tailscale"), Some("Tailnet")));
+
+    assert_eq!(ide.forward_with(&["3000", "tailscale", "public", "keep"]), Ok(None));
+    assert_eq!(poll_timers(&ide), 2);
+    assert_eq!(ide.last_state()["tunnels"][1]["visibility"], "Public");
+    // The tailnet tunnel holds 443.
+    assert_eq!(kept_port(&ide, "http://localhost:3000").as_deref(), Some("8443"));
+    // Dev Tunnels keeps its own picks.
+    assert!(stored(&ide, "devtunnel-").is_empty());
+}
+
+#[test]
+fn ports_are_shared_and_funnel_has_three() {
+    let mut ide = ide();
+    for (port, want) in [("3000", "443"), ("3001", "8443"), ("3002", "10000")] {
+        assert_eq!(ide.forward_with(&[port, "tailscale", "tailnet", "keep"]), Ok(None));
+        assert_eq!(kept_port(&ide, &format!("http://localhost:{port}")).as_deref(), Some(want));
+    }
+    assert_eq!(ide.forward_with(&["3003", "tailscale", "public", "keep"]), Ok(None));
+    let errors = ide.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].notification.title, "Couldn't share localhost:3003");
+    assert_eq!(errors[0].notification.body, FUNNEL_FULL);
+    assert!(errors[0].actions.is_empty());
+    assert_eq!(poll_timers(&ide), 3, "nothing spawned");
+    assert_eq!(stored(&ide, "last-target:"), ["3002"]);
+
+    assert_eq!(ide.forward_with(&["3004", "tailscale", "tailnet", "keep"]), Ok(None));
+    assert_eq!(kept_port(&ide, "http://localhost:3004").as_deref(), Some("8444"));
+}
+
+#[test]
+fn a_stopped_tunnel_frees_its_port() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "public", "keep"]).unwrap();
+    ide.run("stop", Some("t1")).unwrap();
+    ide.forward_with(&["3001", "tailscale", "public", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3001").as_deref(), Some("443"));
+}
+
+#[test]
+fn a_kept_url_reuses_its_port_after_a_restart() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "tailnet", "new"]).unwrap();
+    ide.forward_with(&["3001", "tailscale", "tailnet", "new"]).unwrap();
+    ide.forward_with(&["3002", "tailscale", "tailnet", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3002").as_deref(), Some("10000"));
+
+    ide.restart();
+    ide.forward_with(&["3002", "tailscale", "tailnet", "keep"]).unwrap();
+    assert!(ide.errors().is_empty());
+    assert_eq!(kept_port(&ide, "http://localhost:3002").as_deref(), Some("10000"));
+    // Its port is taken: the next tunnel gets the first free one.
+    ide.forward_with(&["3003", "tailscale", "tailnet", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3003").as_deref(), Some("443"));
+}
+
+#[test]
+fn a_refused_tailscale_offers_to_open_permissions() {
+    let mut ide = Ide::new();
+    assert_eq!(ide.forward_with(&["5173", "tailscale", "tailnet", "new"]), Ok(None));
+    assert_eq!(poll_timers(&ide), 0);
+    let errors = ide.errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].notification.body.starts_with("tailscale is not allowed"), "{}", errors[0].notification.body);
+    assert_eq!(errors[0].actions, [NotificationAction::new("Open Permissions", "open-permissions")]);
+}
+
+#[test]
+fn open_admin_needs_a_tunnel_with_a_link() {
+    let mut ide = ide();
+    assert_eq!(ide.run("open-admin", Some("t9")), Err(Error::NotFound(NO_TUNNEL.into())));
+    ide.forward_with(&["5173", "tailscale", "tailnet", "new"]).unwrap();
+    assert_eq!(ide.run("open-admin", Some("t1")), Err(Error::NotFound(NO_ADMIN_LINK.into())));
+    assert!(ide.host.opened_urls().is_empty());
+}
+
+const ADD_3000: &str = r#"{"op":"add","target":"3000","provider":"tailscale"}"#;
+
+fn add_errors(ide: &Ide) -> Vec<Value> {
+    ide.posted_op("add-result").into_iter().map(|m| m["error"].clone()).collect()
+}
+
+#[test]
+fn the_window_lists_and_adds_tailscale() {
+    let mut ide = ide();
+    assert_eq!(ide.send(r#"{"op":"snapshot"}"#), Ok(()));
+    let providers = ide.last_state()["providers"].clone();
+    assert_eq!(providers[2]["id"], "tailscale");
+    assert_eq!(providers[2]["name"], "Tailscale");
+    assert_eq!(providers[2]["note"], "Tailnet or public (Funnel) link; needs Tailscale running");
+    assert_eq!(providers[2]["available"], true);
+
+    // No choices yet: tailnet, a new URL each time.
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    assert_eq!(add_errors(&ide), [Value::Null]);
+    let row = ide.last_state()["tunnels"][0].clone();
+    assert_eq!((row["provider"].as_str(), row["visibility"].as_str()), (Some("tailscale"), Some("Tailnet")));
+    assert_eq!(stored(&ide, "last-provider:"), ["tailscale"]);
+    assert!(stored(&ide, "tailscale-port:").is_empty());
+}
+
+#[test]
+fn the_window_shows_a_refused_start() {
+    let mut ide = ide();
+    for port in ["4000", "4001", "4002"] {
+        ide.forward_with(&[port, "tailscale", "public", "keep"]).unwrap();
+    }
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    assert_eq!(add_errors(&ide), [json!(FUNNEL_FULL)]);
+    assert_eq!(ide.last_state()["tunnels"].as_array().unwrap().len(), 3);
+    assert_eq!(ide.last_state()["providers"][2]["available"], true, "a full house is not the provider's fault");
+}
+
+#[test]
+fn a_refused_tailscale_in_the_window_has_its_fix() {
+    let mut ide = Ide::new();
+    assert_eq!(ide.send(ADD_3000), Ok(()));
+    let error = add_errors(&ide)[0].as_str().unwrap().to_owned();
+    assert!(error.starts_with("tailscale is not allowed"), "{error}");
+    let provider = &ide.last_state()["providers"][2];
+    assert_eq!((provider["available"].clone(), provider["fixes"].clone()), (json!(false), json!(["permissions"])));
+}

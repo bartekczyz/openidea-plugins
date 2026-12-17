@@ -3,6 +3,7 @@
 use crate::devtunnel::{is_auth_error, is_gone};
 use crate::messages;
 use crate::provider::ProviderId;
+use crate::tailscale;
 use crate::tunnel::Tunnel;
 use openidea_plugin::Error;
 
@@ -13,6 +14,8 @@ pub enum Fix {
     Install,
     /// Sign in to Dev Tunnels, then retry the tunnel.
     SignIn,
+    /// Open the Tailscale admin console page that enables Funnel or HTTPS.
+    EnableFeature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub fn classify(error: &Error, program: &str) -> Failure {
         {
             Failure::new(messages::TOO_MANY.into(), &[])
         }
+        // The plugin's own refusals (and the host's) read best without the kind.
+        Error::Invalid(m) => Failure::new(m.clone(), &[]),
         other => Failure::new(other.to_string(), &[]),
     }
 }
@@ -67,7 +72,21 @@ pub fn tunnel_gone(tunnel: &Tunnel) -> bool {
     tunnel.keep_url && devtunnel_says(tunnel, is_gone)
 }
 
-/// Why a tunnel failed, and what may fix it: signing in when Dev Tunnels refused the sign-in.
+/// The admin console link a failed Tailscale tunnel printed to enable Funnel or HTTPS.
+pub fn admin_link(tunnel: &Tunnel) -> Option<String> {
+    (tunnel.provider == ProviderId::Tailscale).then(|| tailscale::enable_link(tunnel.run_output())).flatten()
+}
+
+/// The HTTPS ports a failed Tailscale tunnel found held by another serve config.
+pub fn busy_ports(tunnel: &Tunnel) -> Vec<u16> {
+    match tunnel.provider == ProviderId::Tailscale {
+        true => tunnel.run_output().iter().filter_map(|line| tailscale::busy_port(line)).collect(),
+        false => Vec::new(),
+    }
+}
+
+/// Why a tunnel failed, and what may fix it: signing in when Dev Tunnels refused the sign-in,
+/// enabling a Tailscale feature when Tailscale printed where.
 pub fn of_tunnel(tunnel: &Tunnel) -> Failure {
     let message = match tunnel_gone(tunnel) {
         true => messages::TUNNEL_GONE.into(),
@@ -76,6 +95,9 @@ pub fn of_tunnel(tunnel: &Tunnel) -> Failure {
     let mut fixes = tunnel.fixes.clone();
     if devtunnel_says(tunnel, is_auth_error) {
         fixes.insert(0, Fix::SignIn);
+    }
+    if admin_link(tunnel).is_some() {
+        fixes.insert(0, Fix::EnableFeature);
     }
     Failure { message, fixes }
 }
@@ -145,7 +167,7 @@ mod tests {
         let e = Error::Failed("boom".into());
         assert_eq!(classify(&e, PROGRAM), Failure { message: "boom".into(), fixes: vec![] });
         let e = Error::Invalid("bad".into());
-        assert_eq!(classify(&e, PROGRAM).message, "invalid: bad");
+        assert_eq!(classify(&e, PROGRAM), Failure { message: "bad".into(), fixes: vec![] });
     }
 
     fn failed(provider: ProviderId, keep_url: bool, output: &[&str]) -> Tunnel {
@@ -197,6 +219,43 @@ mod tests {
         // Only Dev Tunnels has a sign-in to offer.
         let t = failed(ProviderId::Cloudflare, false, &["Unauthorized"]);
         assert!(of_tunnel(&t).fixes.is_empty());
+    }
+
+    // Reconstructed from the tailscale source, not recorded.
+    const ENABLE_LINK: &str = "https://login.tailscale.com/f/funnel?node=nABC123CNTRL";
+
+    #[test]
+    fn tailscale_enable_links_offer_the_admin_console() {
+        let t = failed(ProviderId::Tailscale, false, &["", &format!("         {ENABLE_LINK}")]);
+        assert_eq!(admin_link(&t).as_deref(), Some(ENABLE_LINK));
+        assert_eq!(of_tunnel(&t).fixes, [Fix::EnableFeature]);
+        let doc = "Funnel not available; \"funnel\" node attribute not set. See https://tailscale.com/s/no-funnel.";
+        let t = failed(ProviderId::Tailscale, false, &[doc]);
+        assert_eq!(admin_link(&t).as_deref(), Some("https://tailscale.com/s/no-funnel"));
+    }
+
+    #[test]
+    fn busy_ports_come_from_a_tailscale_run() {
+        let busy = "sending serve config: updating config: listener already exists for port 8443";
+        assert_eq!(busy_ports(&failed(ProviderId::Tailscale, false, &["x", busy])), [8443]);
+        assert!(busy_ports(&failed(ProviderId::Cloudflare, false, &[busy])).is_empty());
+        let mut t = failed(ProviderId::Tailscale, false, &[busy]);
+        t.run_lines = 0;
+        assert!(busy_ports(&t).is_empty());
+    }
+
+    #[test]
+    fn no_admin_console_without_a_link() {
+        // Not running: only Retry.
+        let t = failed(ProviderId::Tailscale, false, &["Tailscale is stopped."]);
+        assert_eq!((admin_link(&t), of_tunnel(&t).fixes), (None, vec![]));
+        // Another provider's link lines are not Tailscale's.
+        let t = failed(ProviderId::Cloudflare, false, &[ENABLE_LINK]);
+        assert_eq!((admin_link(&t), of_tunnel(&t).fixes), (None, vec![]));
+        // An earlier run's link does not count.
+        let mut t = failed(ProviderId::Tailscale, false, &[ENABLE_LINK]);
+        t.run_lines = 0;
+        assert_eq!(admin_link(&t), None);
     }
 
     #[test]

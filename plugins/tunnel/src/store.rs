@@ -5,6 +5,8 @@
 //! The visibility is `unknown` while an access change may have stopped halfway (it is known
 //! again once the tunnel is live). A tunnel is ready once it went live: only a kept, ready
 //! tunnel is reused, and any other one is deleted.
+//!
+//! Also the HTTPS ports of kept Tailscale tunnels: `tailscale-port:<root hash>:<target origin>` -> port.
 
 use crate::devtunnel::Existing;
 use crate::timer::root_hash;
@@ -130,6 +132,20 @@ pub fn leftovers() -> Vec<String> {
     records(PREFIX).into_iter().filter(|(_, r)| !r.kept()).map(|(key, _)| key).collect()
 }
 
+fn port_key(root: &str, origin: &str) -> String {
+    format!("tailscale-port:{}:{origin}", root_hash(root))
+}
+
+/// Remembers the HTTPS port of a kept Tailscale tunnel of `root` to `origin`.
+pub fn save_port(root: &str, origin: &str, port: u16) {
+    let _ = storage::set(&port_key(root, origin), &port.to_string());
+}
+
+/// The HTTPS port a kept Tailscale tunnel of `root` to `origin` used last.
+pub fn kept_port(root: &str, origin: &str) -> Option<u16> {
+    storage::get(&port_key(root, origin)).ok()??.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +161,13 @@ mod tests {
         assert_eq!(k, format!("devtunnel:{}:abcd1234.euw", root_hash("/p")));
         assert_eq!(id_of(&k), Some("abcd1234.euw"));
         assert_ne!(key("/a", "x"), key("/b", "x"));
+    }
+
+    #[test]
+    fn port_key_holds_the_root_hash_and_origin() {
+        let k = port_key("/p", "http://localhost:3000");
+        assert_eq!(k, format!("tailscale-port:{}:http://localhost:3000", root_hash("/p")));
+        assert_eq!(id_of(&k), None);
     }
 
     #[test]

@@ -156,17 +156,17 @@ impl Supervisor {
     }
 
     /// Starts a tunnel the caller just stopped again in place (same id and output) through
-    /// a fresh `launch` with the settings it has now. When that fails the tunnel ends failed
-    /// with `failure(error)`.
+    /// a fresh `launch` with the settings it has now. When that fails (or there is no launch)
+    /// the tunnel ends failed with `failure(error)`.
     pub fn restart(
         &mut self,
         id: &str,
-        launch: Box<dyn Launch>,
+        launch: Result<Box<dyn Launch>, Error>,
         now_ms: u64,
         spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
         failure: impl FnOnce(&Error) -> Failure,
     ) -> Result<String, Error> {
-        let restarted = self.retry(id, launch, now_ms, spawn);
+        let restarted = launch.and_then(|launch| self.retry(id, launch, now_ms, spawn));
         if let (Err(error), Some(tunnel)) = (&restarted, self.tunnels.iter_mut().find(|t| t.id == id)) {
             tunnel.fail_to_start(failure(error));
         }
@@ -793,7 +793,7 @@ mod tests {
             Ok(process)
         };
         let launch = Cloudflare.launch(&parse("4000").unwrap());
-        assert_eq!(sup.restart(&id, launch, 7, spawn, |e| Failure::new(e.to_string(), &[])), Ok(id.clone()));
+        assert_eq!(sup.restart(&id, Ok(launch), 7, spawn, |e| Failure::new(e.to_string(), &[])), Ok(id.clone()));
         assert!(old.killed.get() && !new.killed.get());
         assert_eq!(seen.borrow()[3], "http://localhost:4000");
         let tunnel = sup.tunnel(&id).unwrap();
@@ -808,12 +808,24 @@ mod tests {
         sup.stop(&id);
         let spawn = |_: &Command| Err(Error::Failed("no such file".into()));
         let failure = |e: &Error| Failure::new(format!("cannot start: {e}"), &[Fix::Install]);
-        let restarted = sup.restart(&id, cf_launch(), 0, spawn, failure);
+        let restarted = sup.restart(&id, Ok(cf_launch()), 0, spawn, failure);
         assert!(restarted.is_err());
         let tunnel = sup.tunnel(&id).unwrap();
         assert_eq!(tunnel.status, Status::Failed);
         assert_eq!(tunnel.reason().as_deref(), Some("cannot start: no such file"));
         assert_eq!(tunnel.fixes, [Fix::Install]);
+        assert!(!sup.is_running(&id));
+    }
+
+    #[test]
+    fn restart_without_a_launch_ends_failed_without_spawning() {
+        let (mut sup, id, _) = start_one(vec![]);
+        sup.stop(&id);
+        let spawn = |_: &Command| -> Result<Box<dyn TunnelProcess>, Error> { panic!("unexpected spawn") };
+        let failure = |e: &Error| Failure::new(e.to_string(), &[]);
+        let restarted = sup.restart(&id, Err(Error::Invalid("no port".into())), 0, spawn, failure);
+        assert!(restarted.is_err());
+        assert_eq!(status(&sup, &id), Status::Failed);
         assert!(!sup.is_running(&id));
     }
 
