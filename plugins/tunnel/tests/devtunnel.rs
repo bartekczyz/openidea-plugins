@@ -6,8 +6,8 @@ mod common;
 use common::{Ide, ROOT};
 use openidea_plugin::host::storage;
 use openidea_plugin::{Error, NotificationAction, ProcessOutput};
-use serde_json::Value;
-use tunnel::messages::{LOCAL_ONLY, SIGN_IN_BUSY, SIGN_IN_FIRST, SIGN_IN_TIMEOUT};
+use serde_json::{Value, json};
+use tunnel::messages::{LOCAL_ONLY, SETTINGS_CHANGED, SIGN_IN_BUSY, SIGN_IN_FIRST, SIGN_IN_TIMEOUT};
 
 // Reconstructed from Microsoft docs (see the devtunnel unit tests for the source).
 const SIGNED_IN: &str = include_str!("fixtures/devtunnel-user-show.json");
@@ -278,4 +278,151 @@ fn removing_a_tunnel_from_the_window_forgets_it() {
     assert_eq!(ide.send(r#"{"op":"remove","id":"t1"}"#), Ok(()));
     assert!(ide.last_state()["tunnels"].as_array().unwrap().is_empty());
     assert!(!ide.host.timers().contains_key(DELETE_TIMER));
+}
+
+/// Sends `update` for tunnel t1 and returns its `update-result`.
+fn update(ide: &mut Ide, fields: &str) -> Value {
+    ide.send(&format!(r#"{{"op":"update","id":"t1",{fields}}}"#)).unwrap();
+    ide.posted_op("update-result").pop().expect("an update-result")
+}
+
+fn row(ide: &Ide) -> Value {
+    ide.last_state()["tunnels"][0].clone()
+}
+
+/// A running Dev Tunnel hosting the project's kept tunnel `x.euw` for port 3000, privately.
+fn kept_and_running(ide: &mut Ide) -> String {
+    let key = project_record("x.euw", "private\t1\t1\thttp://localhost:3000");
+    assert_eq!(ide.forward_with(&["3000", "devtunnel", "private", "keep"]), Ok(None));
+    key
+}
+
+#[test]
+fn the_window_offers_every_dev_tunnels_visibility_and_keeping_the_url() {
+    let mut ide = ide(SIGNED_IN);
+    ide.send(r#"{"op":"snapshot"}"#).unwrap();
+    let providers = ide.last_state()["providers"].clone();
+    assert_eq!((&providers[0]["visibilities"], &providers[0]["keepsUrl"]), (&json!(["Public"]), &json!(false)));
+    assert_eq!(
+        (&providers[1]["visibilities"], &providers[1]["keepsUrl"]),
+        (&json!(["Private", "Tenant", "Public"]), &json!(true))
+    );
+}
+
+#[test]
+fn changing_the_visibility_of_a_running_dev_tunnel_restarts_it_with_the_new_access() {
+    let mut ide = ide(SIGNED_IN);
+    let key = kept_and_running(&mut ide);
+    let timer = ide.host.timers().into_keys().find(|id| id.starts_with("poll:")).unwrap();
+    ide.fire(&timer);
+    assert_eq!((row(&ide)["visibility"].as_str(), row(&ide)["keepUrl"].as_bool()), (Some("Private"), Some(true)));
+    let result = update(&mut ide, r#""visibility":"Public""#);
+    assert_eq!((&result["error"], &result["notice"]), (&Value::Null, &json!(SETTINGS_CHANGED)));
+    let tunnel = row(&ide);
+    assert_eq!(
+        (&tunnel["id"], &tunnel["visibility"], &tunnel["status"]),
+        (&json!("t1"), &json!("Public"), &json!("starting"))
+    );
+    // The kept tunnel is hosted again with its access being changed, not deleted.
+    assert_eq!(ide.host.storage()[&key], "unknown\t1\t1\thttp://localhost:3000");
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER));
+    assert_eq!(poll_timers(&ide), 1, "polled again under the same timer");
+    ide.fire(&timer);
+    assert_eq!(row(&ide)["output"], json!(["started: devtunnel", "started: devtunnel"]));
+}
+
+#[test]
+fn a_visibility_dev_tunnels_does_not_offer_is_refused() {
+    let mut ide = ide(SIGNED_IN);
+    kept_and_running(&mut ide);
+    let result = update(&mut ide, r#""visibility":"Tailnet""#);
+    assert_eq!(result["error"], "Dev Tunnels does not offer that visibility.");
+    assert_eq!(row(&ide)["visibility"], "Private");
+}
+
+#[test]
+fn a_dev_tunnel_target_must_stay_on_this_computer() {
+    let mut ide = ide(SIGNED_IN);
+    kept_and_running(&mut ide);
+    let result = update(&mut ide, r#""target":"example.com:80""#);
+    assert_eq!(result["error"], LOCAL_ONLY);
+    assert_eq!(row(&ide)["target"], "localhost:3000");
+}
+
+#[test]
+fn turning_keep_url_off_needs_no_restart_and_deletes_the_tunnel_when_it_stops() {
+    let mut ide = ide(SIGNED_IN);
+    let key = kept_and_running(&mut ide);
+    let result = update(&mut ide, r#""keepUrl":false"#);
+    assert_eq!((&result["error"], &result["notice"]), (&Value::Null, &Value::Null));
+    assert_eq!(row(&ide)["keepUrl"], false);
+    assert_eq!(ide.host.storage()[&key], "private\t0\t1\thttp://localhost:3000");
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER), "still hosted");
+    ide.send(r#"{"op":"stop","id":"t1"}"#).unwrap();
+    assert_eq!(ide.host.timers().get(DELETE_TIMER), Some(&1000));
+}
+
+#[test]
+fn keep_url_of_a_stopped_dev_tunnel_is_stored_and_turning_it_off_deletes_the_tunnel() {
+    let mut ide = ide(SIGNED_IN);
+    let key = kept_and_running(&mut ide);
+    ide.send(r#"{"op":"stop","id":"t1"}"#).unwrap();
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER), "kept");
+    update(&mut ide, r#""keepUrl":true"#);
+    assert_eq!(ide.host.storage()[&key], "private\t1\t1\thttp://localhost:3000");
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER));
+    update(&mut ide, r#""keepUrl":false"#);
+    assert_eq!(ide.host.storage()[&key], "private\t0\t1\thttp://localhost:3000");
+    assert_eq!(ide.host.timers().get(DELETE_TIMER), Some(&1000));
+}
+
+/// An IDE that may run both CLIs, signed in to Dev Tunnels.
+fn both_clis() -> Ide {
+    let ide = Ide::with_capabilities(&[&CAPABILITIES[..], &["process:cloudflared"]].concat());
+    ide.host.on_process("devtunnel", |_, _| {
+        Ok(ProcessOutput { status: Some(0), stdout: SIGNED_IN.into(), stderr: String::new() })
+    });
+    ide
+}
+
+#[test]
+fn switching_a_running_kept_dev_tunnel_to_cloudflare_keeps_its_tunnel() {
+    let mut ide = both_clis();
+    let key = kept_and_running(&mut ide);
+    let result = update(&mut ide, r#""provider":"cloudflare""#);
+    assert_eq!(result["notice"], SETTINGS_CHANGED);
+    let tunnel = row(&ide);
+    assert_eq!(
+        (&tunnel["provider"], &tunnel["visibility"], &tunnel["keepUrl"], &tunnel["status"]),
+        (&json!("cloudflare"), &json!("Public"), &json!(false), &json!("starting"))
+    );
+    assert_eq!(ide.host.storage()[&key], "private\t1\t1\thttp://localhost:3000", "kept, as on remove");
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER));
+}
+
+#[test]
+fn switching_a_running_dev_tunnel_not_kept_to_cloudflare_deletes_its_tunnel() {
+    let mut ide = both_clis();
+    kept_and_running(&mut ide);
+    update(&mut ide, r#""keepUrl":false"#);
+    let result = update(&mut ide, r#""provider":"cloudflare""#);
+    assert_eq!(result["notice"], SETTINGS_CHANGED);
+    assert_eq!(row(&ide)["provider"], "cloudflare");
+    assert_eq!(ide.host.timers().get(DELETE_TIMER), Some(&1000));
+}
+
+#[test]
+fn switching_a_stopped_cloudflare_tunnel_to_dev_tunnels_takes_its_options() {
+    let mut ide = both_clis();
+    ide.forward("3000").unwrap();
+    ide.send(r#"{"op":"stop","id":"t1"}"#).unwrap();
+    let result = update(&mut ide, r#""provider":"devtunnel""#);
+    assert_eq!((&result["error"], &result["notice"]), (&Value::Null, &Value::Null));
+    update(&mut ide, r#""visibility":"Tenant""#);
+    update(&mut ide, r#""keepUrl":true"#);
+    let tunnel = row(&ide);
+    assert_eq!(
+        (&tunnel["provider"], &tunnel["visibility"], &tunnel["keepUrl"], &tunnel["status"]),
+        (&json!("devtunnel"), &json!("Tenant"), &json!(true), &json!("stopped"))
+    );
 }
