@@ -8,6 +8,7 @@ use openidea_plugin::host::Command;
 pub enum ProviderId {
     Cloudflare,
     DevTunnels,
+    Tailscale,
 }
 
 impl ProviderId {
@@ -15,18 +16,20 @@ impl ProviderId {
         match self {
             Self::Cloudflare => "cloudflare",
             Self::DevTunnels => "devtunnel",
+            Self::Tailscale => "tailscale",
         }
     }
 
     /// Every provider, in the order a window lists them.
     pub fn all() -> &'static [ProviderId] {
-        &[Self::Cloudflare, Self::DevTunnels]
+        &[Self::Cloudflare, Self::DevTunnels, Self::Tailscale]
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "cloudflare" => Some(Self::Cloudflare),
             "devtunnel" => Some(Self::DevTunnels),
+            "tailscale" => Some(Self::Tailscale),
             _ => None,
         }
     }
@@ -67,6 +70,11 @@ pub trait Provider {
     fn local_only(&self) -> bool {
         false
     }
+    /// Why an output line (either stream) of a starting tunnel means it can't come up,
+    /// in words for the user.
+    fn output_failure(&self, _line: &str, _v: Visibility) -> Option<String> {
+        None
+    }
 }
 
 /// One program a tunnel runs: setup runs to exit 0, host runs until stopped.
@@ -85,6 +93,10 @@ pub trait Launch {
     fn remote_id(&self) -> Option<&str> {
         None
     }
+    /// The HTTPS port the tunnel listens on, when the provider assigns one.
+    fn https_port(&self) -> Option<u16> {
+        None
+    }
 }
 
 /// A launch with no setup: just the host command.
@@ -100,6 +112,7 @@ pub fn provider(id: ProviderId) -> &'static dyn Provider {
     match id {
         ProviderId::Cloudflare => &crate::cloudflare::Cloudflare,
         ProviderId::DevTunnels => &crate::devtunnel::DevTunnels,
+        ProviderId::Tailscale => &crate::tailscale::Tailscale,
     }
 }
 
@@ -113,6 +126,8 @@ mod tests {
         assert_eq!(ProviderId::parse("cloudflare"), Some(ProviderId::Cloudflare));
         assert_eq!(ProviderId::DevTunnels.as_str(), "devtunnel");
         assert_eq!(ProviderId::parse("devtunnel"), Some(ProviderId::DevTunnels));
+        assert_eq!(ProviderId::Tailscale.as_str(), "tailscale");
+        assert_eq!(ProviderId::parse("tailscale"), Some(ProviderId::Tailscale));
         assert_eq!(ProviderId::parse("Cloudflare"), None);
         assert_eq!(ProviderId::parse(""), None);
     }
@@ -120,7 +135,7 @@ mod tests {
     #[test]
     fn all_lists_every_provider_once() {
         let ids = ProviderId::all();
-        assert_eq!(ids, [ProviderId::Cloudflare, ProviderId::DevTunnels]);
+        assert_eq!(ids, [ProviderId::Cloudflare, ProviderId::DevTunnels, ProviderId::Tailscale]);
         for id in ids {
             assert_eq!(ProviderId::parse(id.as_str()), Some(*id));
         }
@@ -148,6 +163,7 @@ mod tests {
         assert_eq!(p.name(), "Cloudflare");
         assert_eq!(p.visibilities(), [Visibility::Public]);
         assert!(!p.local_only());
+        assert!(!p.keeps_url());
         assert_eq!(p.visibility_note(Visibility::Public), "Anyone with this link can open it.");
     }
 

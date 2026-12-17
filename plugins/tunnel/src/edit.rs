@@ -102,6 +102,7 @@ mod tests {
             visibility: Visibility::Public,
             keep_url: false,
             devtunnel_id: None,
+            https_port: None,
         }
     }
 

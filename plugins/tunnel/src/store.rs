@@ -5,6 +5,8 @@
 //! The visibility is `unknown` while an access change may have stopped halfway (it is known
 //! again once the tunnel is live). A tunnel is ready once it went live: only a kept, ready
 //! tunnel is reused, and any other one is deleted.
+//!
+//! Also the HTTPS ports of kept Tailscale tunnels: `tailscale-port:<root hash>:<target origin>` -> port.
 
 use crate::devtunnel::Existing;
 use crate::timer::root_hash;
@@ -130,6 +132,38 @@ pub fn leftovers() -> Vec<String> {
     records(PREFIX).into_iter().filter(|(_, r)| !r.kept()).map(|(key, _)| key).collect()
 }
 
+const PORT_PREFIX: &str = "tailscale-port:";
+
+fn port_key(root: &str, origin: &str) -> String {
+    format!("{PORT_PREFIX}{}:{origin}", root_hash(root))
+}
+
+/// Remembers the HTTPS port of a kept Tailscale tunnel of `root` to `origin`.
+pub fn save_port(root: &str, origin: &str, port: u16) {
+    let _ = storage::set(&port_key(root, origin), &port.to_string());
+}
+
+/// The HTTPS port a kept Tailscale tunnel of `root` to `origin` used last.
+pub fn kept_port(root: &str, origin: &str) -> Option<u16> {
+    stored_port(&port_key(root, origin))
+}
+
+/// Forgets the HTTPS port of `root`'s tunnel to `origin`: it is no longer kept.
+pub fn forget_port(root: &str, origin: &str) {
+    let _ = storage::delete(&port_key(root, origin));
+}
+
+/// The HTTPS ports every project's other kept Tailscale tunnels keep: all but `root`'s to `origin`.
+pub fn other_kept_ports(root: &str, origin: &str) -> Vec<u16> {
+    let own = port_key(root, origin);
+    let keys = storage::keys(PORT_PREFIX).unwrap_or_default();
+    keys.iter().filter(|key| **key != own).filter_map(|key| stored_port(key)).collect()
+}
+
+fn stored_port(key: &str) -> Option<u16> {
+    storage::get(key).ok()??.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +179,28 @@ mod tests {
         assert_eq!(k, format!("devtunnel:{}:abcd1234.euw", root_hash("/p")));
         assert_eq!(id_of(&k), Some("abcd1234.euw"));
         assert_ne!(key("/a", "x"), key("/b", "x"));
+    }
+
+    #[test]
+    fn port_key_holds_the_root_hash_and_origin() {
+        let k = port_key("/p", "http://localhost:3000");
+        assert_eq!(k, format!("tailscale-port:{}:http://localhost:3000", root_hash("/p")));
+        assert_eq!(id_of(&k), None);
+    }
+
+    #[test]
+    fn other_kept_ports_skip_the_own_one() {
+        let _host = MockHost::install().with_capabilities(&["storage"]);
+        save_port("/a", "http://localhost:3000", 443);
+        save_port("/a", "http://localhost:3001", 8443);
+        save_port("/b", "http://localhost:3000", 10000);
+        let _ = storage::set(&port_key("/c", "http://localhost:1"), "bad");
+        let mut ports = other_kept_ports("/a", "http://localhost:3000");
+        ports.sort_unstable();
+        assert_eq!(ports, [8443, 10000]);
+        assert_eq!(kept_port("/a", "http://localhost:3000"), Some(443));
+        forget_port("/a", "http://localhost:3000");
+        assert_eq!(kept_port("/a", "http://localhost:3000"), None);
     }
 
     #[test]

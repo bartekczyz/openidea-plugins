@@ -20,6 +20,7 @@ pub enum Visibility {
     Private,
     Tenant,
     Public,
+    Tailnet,
 }
 
 impl Visibility {
@@ -28,6 +29,7 @@ impl Visibility {
             Self::Private => "private",
             Self::Tenant => "tenant",
             Self::Public => "public",
+            Self::Tailnet => "tailnet",
         }
     }
 
@@ -37,6 +39,7 @@ impl Visibility {
             Self::Private => messages::PRIVATE.0,
             Self::Tenant => messages::TENANT.0,
             Self::Public => messages::PUBLIC.0,
+            Self::Tailnet => messages::TAILNET.0,
         }
     }
 
@@ -45,6 +48,7 @@ impl Visibility {
             "private" => Some(Self::Private),
             "tenant" => Some(Self::Tenant),
             "public" => Some(Self::Public),
+            "tailnet" => Some(Self::Tailnet),
             _ => None,
         }
     }
@@ -88,6 +92,8 @@ pub struct Tunnel {
     pub keep_url: bool,
     /// The Dev Tunnels tunnel id, once known.
     pub devtunnel_id: Option<String>,
+    /// The Tailscale HTTPS port the tunnel listens on.
+    pub https_port: Option<u16>,
 }
 
 impl Tunnel {
@@ -133,6 +139,11 @@ impl Tunnel {
     pub fn on_setup_timeout(&mut self) -> bool {
         let reason = messages::step_timeout(self.program(), SETUP_TIMEOUT_MS / 1000);
         self.fail(reason)
+    }
+
+    /// The provider's output says the tunnel can't come up (`message` is for the user).
+    pub fn on_output_failure(&mut self, message: String) -> bool {
+        self.fail(message)
     }
 
     /// The tunnel could not move on to its next step.
@@ -273,7 +284,7 @@ mod tests {
 
     #[test]
     fn visibility_round_trip() {
-        for v in [Visibility::Private, Visibility::Tenant, Visibility::Public] {
+        for v in [Visibility::Private, Visibility::Tenant, Visibility::Public, Visibility::Tailnet] {
             assert_eq!(Visibility::parse(v.as_str()), Some(v));
         }
         assert_eq!(Visibility::parse("Public"), None);
@@ -299,6 +310,7 @@ mod tests {
             visibility: Visibility::Public,
             keep_url: false,
             devtunnel_id: None,
+            https_port: None,
         }
     }
 

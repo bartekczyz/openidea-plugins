@@ -114,6 +114,7 @@ impl Supervisor {
             devtunnel_id: running.launch.remote_id().map(String::from),
             output_seq: 0,
             auto_start: false,
+            https_port: running.launch.https_port(),
         });
         self.children.insert(id.clone(), running);
         Ok(id)
@@ -139,6 +140,7 @@ impl Supervisor {
         if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
             tunnel.restart();
             tunnel.devtunnel_id = running.launch.remote_id().map(String::from);
+            tunnel.https_port = running.launch.https_port();
         }
         self.children.insert(id.to_string(), running);
         Ok(id.to_string())
@@ -154,17 +156,17 @@ impl Supervisor {
     }
 
     /// Starts a tunnel the caller just stopped again in place (same id and output) through
-    /// a fresh `launch` with the settings it has now. When that fails the tunnel ends failed
-    /// with `failure(error)`.
+    /// a fresh `launch` with the settings it has now. When that fails (or there is no launch)
+    /// the tunnel ends failed with `failure(error)`.
     pub fn restart(
         &mut self,
         id: &str,
-        launch: Box<dyn Launch>,
+        launch: Result<Box<dyn Launch>, Error>,
         now_ms: u64,
         spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
         failure: impl FnOnce(&Error) -> Failure,
     ) -> Result<String, Error> {
-        let restarted = self.retry(id, launch, now_ms, spawn);
+        let restarted = launch.and_then(|launch| self.retry(id, launch, now_ms, spawn));
         if let (Err(error), Some(tunnel)) = (&restarted, self.tunnels.iter_mut().find(|t| t.id == id)) {
             tunnel.fail_to_start(failure(error));
         }
@@ -221,6 +223,12 @@ impl Supervisor {
     /// Tunnels of a project with a URL.
     pub fn live_count(&self, project: &str) -> usize {
         self.tunnels_of(project).filter(|t| t.status == Status::Live).count()
+    }
+
+    /// The HTTPS ports of every active Tailscale tunnel, in every project.
+    pub fn tailscale_ports_in_use(&self) -> Vec<u16> {
+        let active = |t: &&Tunnel| t.provider == ProviderId::Tailscale && t.is_active();
+        self.tunnels.iter().filter(active).filter_map(|t| t.https_port).collect()
     }
 
     /// Forgets a tunnel, killing its child first. Whether it existed.
@@ -294,13 +302,18 @@ impl Running {
     ) -> bool {
         let ended = match self.process.poll() {
             Ok(chunk) => {
-                if self.ingest(tunnel, &chunk) {
+                let seen = self.ingest(tunnel, &chunk);
+                if seen.live {
                     changes.push(Change::Live { id: tunnel.id.clone() });
                 }
-                match chunk.status {
-                    Some(0) if self.setup => self.next_step(tunnel, now_ms, spawn, changes),
-                    Some(code) => Some(tunnel.on_exit(code)),
-                    None => self.overdue(tunnel, now_ms),
+                match (seen.failure, chunk.status) {
+                    (Some(message), _) => {
+                        self.process.kill();
+                        Some(tunnel.on_output_failure(message))
+                    }
+                    (None, Some(0)) if self.setup => self.next_step(tunnel, now_ms, spawn, changes),
+                    (None, Some(code)) => Some(tunnel.on_exit(code)),
+                    (None, None) => self.overdue(tunnel, now_ms),
                 }
             }
             Err(error) => Some(tunnel.on_poll_error(&error.to_string())),
@@ -347,9 +360,10 @@ impl Running {
         Some(failed)
     }
 
-    /// Records the chunk's lines in the tunnel; whether one of them made it live.
-    /// Only the host step's output can carry the URL.
-    fn ingest(&mut self, tunnel: &mut Tunnel, chunk: &Chunk) -> bool {
+    /// Records the chunk's lines in the tunnel; whether one of them made it live and the first
+    /// failure the provider read in them. Only the host step's output of a starting tunnel
+    /// can carry either.
+    fn ingest(&mut self, tunnel: &mut Tunnel, chunk: &Chunk) -> Seen {
         if self.setup {
             push_capped(&mut self.setup_stdout, &chunk.stdout, MAX_SETUP_STDOUT);
         }
@@ -358,18 +372,31 @@ impl Running {
         let stderr = take_lines(&mut self.stderr_partial, &chunk.stderr, exited);
         let provider = provider(tunnel.provider);
         let url_stream = (!self.setup).then(|| provider.url_stream());
-        let mut live = false;
+        let mut seen = Seen::default();
         for (stream, lines) in [(Stream::Stdout, stdout), (Stream::Stderr, stderr)] {
             for line in lines {
                 tunnel.push_output(&line);
-                if Some(stream) == url_stream {
+                if self.setup {
+                    continue;
+                }
+                if tunnel.status == Status::Starting && seen.failure.is_none() {
+                    seen.failure = provider.output_failure(&line, tunnel.visibility);
+                }
+                if Some(stream) == url_stream && seen.failure.is_none() {
                     let url = provider.parse_url(&line);
-                    live |= url.is_some_and(|url| tunnel.on_url(&url));
+                    seen.live |= url.is_some_and(|url| tunnel.on_url(&url));
                 }
             }
         }
-        live
+        seen
     }
+}
+
+/// What a chunk's lines told about the tunnel.
+#[derive(Default)]
+struct Seen {
+    live: bool,
+    failure: Option<String>,
 }
 
 /// Appends as much of `s` to `buf` as fits in `cap` bytes, on a char boundary.
@@ -766,7 +793,7 @@ mod tests {
             Ok(process)
         };
         let launch = Cloudflare.launch(&parse("4000").unwrap());
-        assert_eq!(sup.restart(&id, launch, 7, spawn, |e| Failure::new(e.to_string(), &[])), Ok(id.clone()));
+        assert_eq!(sup.restart(&id, Ok(launch), 7, spawn, |e| Failure::new(e.to_string(), &[])), Ok(id.clone()));
         assert!(old.killed.get() && !new.killed.get());
         assert_eq!(seen.borrow()[3], "http://localhost:4000");
         let tunnel = sup.tunnel(&id).unwrap();
@@ -781,12 +808,24 @@ mod tests {
         sup.stop(&id);
         let spawn = |_: &Command| Err(Error::Failed("no such file".into()));
         let failure = |e: &Error| Failure::new(format!("cannot start: {e}"), &[Fix::Install]);
-        let restarted = sup.restart(&id, cf_launch(), 0, spawn, failure);
+        let restarted = sup.restart(&id, Ok(cf_launch()), 0, spawn, failure);
         assert!(restarted.is_err());
         let tunnel = sup.tunnel(&id).unwrap();
         assert_eq!(tunnel.status, Status::Failed);
         assert_eq!(tunnel.reason().as_deref(), Some("cannot start: no such file"));
         assert_eq!(tunnel.fixes, [Fix::Install]);
+        assert!(!sup.is_running(&id));
+    }
+
+    #[test]
+    fn restart_without_a_launch_ends_failed_without_spawning() {
+        let (mut sup, id, _) = start_one(vec![]);
+        sup.stop(&id);
+        let spawn = |_: &Command| -> Result<Box<dyn TunnelProcess>, Error> { panic!("unexpected spawn") };
+        let failure = |e: &Error| Failure::new(e.to_string(), &[]);
+        let restarted = sup.restart(&id, Err(Error::Invalid("no port".into())), 0, spawn, failure);
+        assert!(restarted.is_err());
+        assert_eq!(status(&sup, &id), Status::Failed);
         assert!(!sup.is_running(&id));
     }
 
@@ -1085,6 +1124,120 @@ mod tests {
         push_capped(&mut buf, "x", 3);
         push_capped(&mut buf, "y", 3);
         assert_eq!(buf, "abx");
+    }
+
+    // Output lines are reconstructed from the tailscale source, not recorded.
+    const ENABLE_LINK: &str = "https://login.tailscale.com/f/funnel?node=nABC123CNTRL";
+    const NOT_RUNNING: &str =
+        "Failed to connect to local Tailscale daemon for /var/run/tailscale/tailscaled.sock; not running?";
+
+    fn start_ts(
+        sup: &mut Supervisor,
+        project: &str,
+        v: Visibility,
+        port: u16,
+        script: Vec<Result<Chunk, Error>>,
+    ) -> (String, Handles) {
+        let (process, handles) = fake(script);
+        let target = parse("3000").unwrap();
+        let launch = Box::new(crate::tailscale::Serve::new(&target, v, port));
+        let new = new_tunnel(project, "3000", ProviderId::Tailscale, v);
+        (sup.start(new, launch, 0, |_| Ok(process)).unwrap(), handles)
+    }
+
+    #[test]
+    fn enable_link_on_stdout_fails_a_starting_tunnel_and_kills() {
+        let mut sup = Supervisor::default();
+        let (id, h) =
+            start_ts(&mut sup, "/p", Visibility::Public, 443, vec![chunk(&format!("{ENABLE_LINK}\n"), "", None)]);
+        let changes = sup.tick("/p", 1);
+        assert_eq!(changes, [Change::Failed { id: id.clone() }]);
+        let t = sup.tunnel(&id).unwrap();
+        let message = format!("Enable Funnel in the Tailscale admin console, then retry: {ENABLE_LINK}");
+        assert_eq!((t.status, t.error.as_deref()), (Status::Failed, Some(message.as_str())));
+        assert!(h.killed.get());
+        assert!(!sup.is_running(&id));
+    }
+
+    #[test]
+    fn output_failure_beats_a_zero_exit_in_the_same_chunk() {
+        let mut sup = Supervisor::default();
+        let (id, _) = start_ts(
+            &mut sup,
+            "/p",
+            Visibility::Public,
+            443,
+            vec![chunk(&format!("{ENABLE_LINK}\nafter\n"), "", Some(0))],
+        );
+        sup.tick("/p", 1);
+        let t = sup.tunnel(&id).unwrap();
+        assert!(t.error.as_deref().unwrap().starts_with("Enable Funnel"));
+        assert_eq!(t.run_output().last().map(String::as_str), Some("after"));
+    }
+
+    #[test]
+    fn not_running_on_stderr_then_exit_maps_the_message() {
+        let mut sup = Supervisor::default();
+        let script = vec![chunk("", &format!("{NOT_RUNNING}\n"), None), chunk("", "", Some(1))];
+        let (id, _) = start_ts(&mut sup, "/p", Visibility::Tailnet, 443, script);
+        assert_eq!(sup.tick("/p", 1), [Change::Failed { id: id.clone() }]);
+        assert_eq!(sup.tunnel(&id).unwrap().error.as_deref(), Some(crate::messages::TAILSCALE_NOT_RUNNING));
+    }
+
+    #[test]
+    fn the_first_output_failure_wins() {
+        let mut sup = Supervisor::default();
+        let text = format!("{NOT_RUNNING}\n{ENABLE_LINK}\n");
+        let (id, _) = start_ts(&mut sup, "/p", Visibility::Public, 443, vec![chunk(&text, "", None)]);
+        sup.tick("/p", 1);
+        assert_eq!(sup.tunnel(&id).unwrap().error.as_deref(), Some(crate::messages::TAILSCALE_NOT_RUNNING));
+    }
+
+    #[test]
+    fn a_live_tunnel_ignores_failure_looking_lines() {
+        let mut sup = Supervisor::default();
+        let script = vec![
+            chunk("https://mac.tail1234.ts.net/\n", "", None),
+            chunk(&format!("{NOT_RUNNING}\n{ENABLE_LINK}\n"), "", None),
+        ];
+        let (id, h) = start_ts(&mut sup, "/p", Visibility::Tailnet, 443, script);
+        assert_eq!(sup.tick("/p", 1), [Change::Live { id: id.clone() }]);
+        assert!(sup.tick("/p", 2).is_empty());
+        assert_eq!(status(&sup, &id), Status::Live);
+        assert!(!h.killed.get());
+    }
+
+    #[test]
+    fn other_providers_ignore_failure_looking_lines() {
+        let (mut sup, id, _) = start_one(vec![chunk(&format!("{ENABLE_LINK}\n"), "", None)]);
+        assert!(sup.tick("/p", 1).is_empty());
+        assert_eq!(status(&sup, &id), Status::Starting);
+    }
+
+    #[test]
+    fn tailscale_ports_in_use_counts_active_tailscale_tunnels_only() {
+        let mut sup = Supervisor::default();
+        start_in(&mut sup, "/a", vec![], 0);
+        start_ts(&mut sup, "/a", Visibility::Public, 443, vec![]);
+        let (stopped, _) = start_ts(&mut sup, "/b", Visibility::Public, 8443, vec![]);
+        let (failed, _) = start_ts(&mut sup, "/b", Visibility::Tailnet, 8444, vec![chunk("", "", Some(1))]);
+        start_ts(&mut sup, "/b", Visibility::Tailnet, 10000, vec![]);
+        sup.stop(&stopped);
+        sup.tick_tunnel(&failed, 1, |_| panic!("unexpected spawn"));
+        assert_eq!(status(&sup, &failed), Status::Failed);
+        assert_eq!(sup.tailscale_ports_in_use(), [443, 10000]);
+    }
+
+    #[test]
+    fn retry_takes_the_port_of_the_new_launch() {
+        let mut sup = Supervisor::default();
+        let (id, _) = start_ts(&mut sup, "/p", Visibility::Public, 443, vec![chunk("", "", Some(1))]);
+        sup.tick("/p", 1);
+        let target = parse("3000").unwrap();
+        let (process, _) = fake(vec![]);
+        let launch = Box::new(crate::tailscale::Serve::new(&target, Visibility::Public, 8443));
+        sup.retry(&id, launch, 2, |_| Ok(process)).unwrap();
+        assert_eq!(sup.tunnel(&id).unwrap().https_port, Some(8443));
     }
 
     #[test]

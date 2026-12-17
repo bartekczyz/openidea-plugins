@@ -41,6 +41,11 @@ impl Target {
     pub fn origin(&self) -> String {
         format!("{}://{}", self.scheme.as_str(), self.label())
     }
+
+    /// Whether it is a port on this machine.
+    pub fn is_local(&self) -> bool {
+        ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| self.host.eq_ignore_ascii_case(h))
+    }
 }
 
 /// Parses `5173`, `host:port`, `http://host[:port]` or `https://host[:port]`,
