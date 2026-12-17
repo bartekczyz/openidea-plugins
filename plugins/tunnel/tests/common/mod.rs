@@ -1,6 +1,7 @@
 //! A mock IDE with the plugin installed, shared by the integration tests.
 #![allow(dead_code)]
 
+use openidea_plugin::ProcessOutput;
 use openidea_plugin::mock::{ActionNotification, MockHost};
 use openidea_plugin::views::{ViewEvent, Views};
 use openidea_plugin::{Error, Event, Invocation, NotificationLevel, Plugin};
@@ -10,7 +11,8 @@ use tunnel::TunnelPlugin;
 
 pub const ROOT: &str = "/project";
 pub const VIEW: &str = "tunnels";
-pub const CAPABILITIES: [&str; 5] = ["project.read", "storage", "clipboard", "events", "process:cloudflared"];
+pub const CAPABILITIES: [&str; 6] =
+    ["project.read", "storage", "clipboard", "events", "process:cloudflared", "process:lsof"];
 
 thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
@@ -36,6 +38,12 @@ impl Ide {
         let mut plugin = TunnelPlugin::with_clock(fake_clock);
         plugin.activate(&Default::default()).unwrap();
         Self { host, plugin }
+    }
+
+    /// Makes `lsof` print `stdout` and exit with `status`.
+    pub fn lsof_prints(&self, stdout: &str, status: i32) {
+        let output = ProcessOutput { status: Some(status), stdout: stdout.into(), stderr: String::new() };
+        self.host.on_process("lsof", move |_, _| Ok(output.clone()));
     }
 
     pub fn advance(&self, ms: u64) {

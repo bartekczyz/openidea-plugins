@@ -1,6 +1,7 @@
 //! The JSON messages between the Tunnels window's page and the plugin (pure).
 
 use crate::failure::{Failure, Fix};
+use crate::ports::ListeningPort;
 use crate::provider::Provider;
 use crate::tunnel::{Status, Tunnel};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ pub(crate) enum FixKind {
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub(crate) enum Request {
     Snapshot,
+    Detect,
     Add { target: String, provider: String },
     Start { id: String },
     Stop { id: String },
@@ -116,8 +118,8 @@ struct State<'a> {
     providers: &'a [ProviderState],
     #[serde(rename = "lastProvider")]
     last_provider: &'a str,
-    /// Listening ports found in the project; reserved for a later feature.
-    detected: [(); 0],
+    /// Listening ports to suggest in the project: not forwarded yet.
+    detected: &'a [ListeningPort],
 }
 
 /// The whole window state for one project; `window` as in [`State`].
@@ -127,6 +129,7 @@ pub(crate) fn state_json(
     tunnels: &[&Tunnel],
     providers: &[ProviderState],
     last_provider: &str,
+    detected: &[ListeningPort],
 ) -> String {
     let state = State {
         op: "state",
@@ -135,7 +138,7 @@ pub(crate) fn state_json(
         tunnels: tunnels.iter().map(|t| TunnelView::new(t)).collect(),
         providers,
         last_provider,
-        detected: [],
+        detected,
     };
     to_json(&state)
 }
@@ -193,6 +196,7 @@ mod tests {
     fn every_op_parses() {
         let cases = [
             (r#"{"op":"snapshot"}"#, Request::Snapshot),
+            (r#"{"op":"detect"}"#, Request::Detect),
             (
                 r#"{"op":"add","target":"5173","provider":"cloudflare"}"#,
                 Request::Add { target: id("5173"), provider: id("cloudflare") },
@@ -300,7 +304,8 @@ mod tests {
         starting.id = "t4".into();
         let tunnels = [&live, &failed, &stopped, &starting];
         let providers = [cloudflare_state(None)];
-        let value = parsed(&state_json("/p", true, &tunnels, &providers, "cloudflare"));
+        let detected = [ListeningPort { port: 5173, process: "node".into() }];
+        let value = parsed(&state_json("/p", true, &tunnels, &providers, "cloudflare", &detected));
 
         let tunnel_json = |id: &str, status: &str, url: Value, reason: Value| {
             json!({
@@ -326,14 +331,14 @@ mod tests {
                     "available": true, "reason": null, "fixes": [],
                 }],
                 "lastProvider": "cloudflare",
-                "detected": [],
+                "detected": [{"port": 5173, "process": "node"}],
             })
         );
     }
 
     #[test]
     fn empty_state() {
-        let value = parsed(&state_json("/p", false, &[], &[], "cloudflare"));
+        let value = parsed(&state_json("/p", false, &[], &[], "cloudflare", &[]));
         assert_eq!(value["window"], json!(false));
         assert_eq!(value["tunnels"], json!([]));
         assert_eq!(value["providers"], json!([]));
@@ -343,7 +348,7 @@ mod tests {
     #[test]
     fn project_text_is_escaped() {
         let root = "/p/\"quoted\"\\x";
-        assert_eq!(parsed(&state_json(root, true, &[], &[], "cloudflare"))["project"], json!(root));
+        assert_eq!(parsed(&state_json(root, true, &[], &[], "cloudflare", &[]))["project"], json!(root));
     }
 
     #[test]
