@@ -33,8 +33,6 @@ pub enum Stream {
 
 pub trait Provider {
     fn id(&self) -> ProviderId;
-    /// Display name, e.g. `Cloudflare`.
-    fn name(&self) -> &'static str;
     /// The CLI, as in the `process:<program>` capability.
     fn program(&self) -> &'static str;
     fn install_url(&self) -> &'static str;
@@ -69,7 +67,6 @@ mod tests {
     fn registry_returns_matching_provider() {
         let p = provider(ProviderId::Cloudflare);
         assert_eq!(p.id(), ProviderId::Cloudflare);
-        assert_eq!(p.name(), "Cloudflare");
         assert_eq!(p.program(), "cloudflared");
         assert_eq!(p.visibility_note(), "Anyone with this link can open it.");
     }

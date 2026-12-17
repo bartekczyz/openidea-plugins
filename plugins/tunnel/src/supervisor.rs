@@ -117,11 +117,20 @@ impl Supervisor {
         self.running_ids(project).iter().filter(|id| self.stop(id)).count()
     }
 
+    /// The projects that have a tunnel (running or not).
+    pub fn projects(&self) -> Vec<&str> {
+        let mut roots: Vec<&str> = self.tunnels.iter().map(|t| t.project.as_str()).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
+    }
+
     pub fn tunnel(&self, id: &str) -> Option<&Tunnel> {
         self.tunnels.iter().find(|t| t.id == id)
     }
 
-    pub fn tunnels(&self, project: &str) -> impl Iterator<Item = &Tunnel> {
+    #[cfg(test)]
+    fn tunnels(&self, project: &str) -> impl Iterator<Item = &Tunnel> {
         self.tunnels.iter().filter(move |t| t.project == project)
     }
 
@@ -193,8 +202,11 @@ impl Running {
     }
 }
 
+/// An unfinished line longer than this comes out as a line anyway.
+const MAX_PARTIAL_BYTES: usize = 8 * 1024;
+
 /// The complete lines of `partial + new`; the unfinished tail stays in `partial`
-/// (or comes out as a line when `flush` is set).
+/// (or comes out as a line when `flush` is set or it exceeds `MAX_PARTIAL_BYTES`).
 fn take_lines(partial: &mut String, new: &str, flush: bool) -> Vec<String> {
     partial.push_str(new);
     let mut lines: Vec<String> = Vec::new();
@@ -202,7 +214,7 @@ fn take_lines(partial: &mut String, new: &str, flush: bool) -> Vec<String> {
         lines.push(partial[..end].trim_end_matches('\r').to_string());
         partial.drain(..=end);
     }
-    if flush && !partial.is_empty() {
+    if (flush || partial.len() > MAX_PARTIAL_BYTES) && !partial.is_empty() {
         lines.push(std::mem::take(partial).trim_end_matches('\r').to_string());
     }
     lines
@@ -522,6 +534,26 @@ mod tests {
         assert_eq!(sup.tunnels("/p").filter(|t| t.status == Status::Stopped).count(), KEPT_TERMINAL);
         assert_eq!(status(&sup, &live), Status::Starting);
         assert_eq!(status(&sup, &keep), Status::Stopped);
+    }
+
+    #[test]
+    fn lists_projects_once() {
+        let mut sup = Supervisor::default();
+        start_in(&mut sup, "/b", vec![], 0);
+        start_in(&mut sup, "/a", vec![], 0);
+        start_in(&mut sup, "/b", vec![], 0);
+        assert_eq!(sup.projects(), ["/a", "/b"]);
+    }
+
+    #[test]
+    fn take_lines_caps_the_partial_tail() {
+        let mut partial = String::new();
+        let long = "x".repeat(MAX_PARTIAL_BYTES);
+        assert!(take_lines(&mut partial, &long, false).is_empty());
+        assert_eq!(partial.len(), MAX_PARTIAL_BYTES);
+        let lines = take_lines(&mut partial, "y", false);
+        assert_eq!(lines, [format!("{long}y")]);
+        assert!(partial.is_empty());
     }
 
     #[test]

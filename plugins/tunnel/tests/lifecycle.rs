@@ -1,0 +1,129 @@
+//! Polling, stopping and retrying tunnels, and the commands behind notification buttons.
+
+mod common;
+
+use common::{Ide, ROOT};
+use openidea_plugin::{Error, Event};
+use tunnel::messages::NO_TUNNEL;
+
+fn timer_id(ide: &Ide) -> String {
+    ide.host.timers().into_keys().next().expect("a pending timer")
+}
+
+#[test]
+fn stop_all_cancels_the_timer() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    let id = timer_id(&ide);
+    assert_eq!(ide.run("stop-all", None), Ok(Some("Stopped 1 tunnel.".into())));
+    assert!(ide.host.timers().is_empty());
+    // A stale fire does nothing.
+    ide.deliver(Event::Timer(id));
+    assert!(ide.host.timers().is_empty());
+    assert_eq!(ide.run("stop-all", None), Ok(Some("No tunnels are running.".into())));
+}
+
+#[test]
+fn stop_all_pluralises() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    ide.forward("3000").unwrap();
+    assert_eq!(ide.run("stop-all", None), Ok(Some("Stopped 2 tunnels.".into())));
+}
+
+#[test]
+fn stop_all_needs_a_project() {
+    let mut ide = Ide::new();
+    ide.host.set_project_root(None);
+    assert!(matches!(ide.run("stop-all", None), Err(Error::Invalid(_))));
+    assert!(matches!(ide.forward("5173"), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn project_closed_stops_tunnels_and_cancels_the_timer() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    assert_eq!(ide.host.timers().len(), 1);
+    ide.deliver(Event::ProjectClosed(ROOT.into()));
+    assert!(ide.host.timers().is_empty());
+    assert_eq!(ide.run("stop-all", None), Ok(Some("No tunnels are running.".into())));
+}
+
+#[test]
+fn closing_another_project_keeps_the_timer() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    ide.deliver(Event::ProjectClosed("/elsewhere".into()));
+    assert_eq!(ide.host.timers().len(), 1);
+}
+
+#[test]
+fn unrelated_timers_are_ignored() {
+    let mut ide = Ide::new();
+    ide.deliver(Event::Timer("other".into()));
+    ide.deliver(Event::Timer("poll:0000000000000000".into()));
+    assert!(ide.host.timers().is_empty());
+    assert!(ide.notifications().is_empty());
+}
+
+#[test]
+fn a_tunnel_without_a_url_fails_after_the_timeout_and_can_be_retried() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    let id = timer_id(&ide);
+
+    ide.advance(30_000);
+    ide.fire(&id);
+    assert!(ide.host.timers().is_empty(), "nothing left to poll");
+    let errors = ide.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].notification.title, "Couldn't share localhost:5173");
+    assert_eq!(errors[0].notification.body, "cloudflared printed no URL within 30 seconds.");
+    let retry = &errors[0].actions[0];
+    assert_eq!((retry.label.as_str(), retry.command.as_str()), ("Retry", "retry"));
+
+    assert_eq!(ide.run(&retry.command, retry.argument.as_deref()), Ok(None));
+    assert_eq!(ide.host.timers().len(), 1);
+    // The old tunnel is gone: it can't be retried twice.
+    assert_eq!(ide.run("retry", retry.argument.as_deref()), Err(Error::NotFound(NO_TUNNEL.into())));
+}
+
+#[test]
+fn retrying_a_running_tunnel_is_refused() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    assert!(matches!(ide.run("retry", Some("t1")), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn unknown_tunnels_are_not_found() {
+    let mut ide = Ide::new();
+    for command in ["copy-url", "open-url", "retry"] {
+        assert_eq!(ide.run(command, Some("t99")), Err(Error::NotFound(NO_TUNNEL.into())), "{command}");
+        assert_eq!(ide.run(command, None), Err(Error::NotFound(NO_TUNNEL.into())), "{command}");
+    }
+    assert!(ide.host.clipboard().is_none());
+    assert!(ide.host.opened_urls().is_empty());
+}
+
+#[test]
+fn a_tunnel_without_a_url_has_nothing_to_copy() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    assert_eq!(ide.run("copy-url", Some("t1")), Err(Error::NotFound(NO_TUNNEL.into())));
+}
+
+#[test]
+fn install_cli_opens_the_install_page() {
+    let mut ide = Ide::new();
+    assert_eq!(ide.run("install-cli", Some("cloudflare")), Ok(None));
+    let urls = ide.host.opened_urls();
+    assert_eq!(urls.len(), 1);
+    assert!(urls[0].starts_with("https://developers.cloudflare.com/"), "{urls:?}");
+}
+
+#[test]
+fn unknown_command_is_an_error() {
+    let mut ide = Ide::new();
+    assert_eq!(ide.run("nope", None), Err(Error::Failed("unknown command nope".into())));
+}

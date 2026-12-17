@@ -1,0 +1,76 @@
+//! A mock IDE with the plugin installed, shared by the integration tests.
+#![allow(dead_code)]
+
+use openidea_plugin::mock::{ActionNotification, MockHost};
+use openidea_plugin::{Error, Event, Invocation, NotificationLevel, Plugin};
+use std::cell::Cell;
+use tunnel::TunnelPlugin;
+
+pub const ROOT: &str = "/project";
+pub const CAPABILITIES: [&str; 5] = ["project.read", "storage", "clipboard", "events", "process:cloudflared"];
+
+thread_local! {
+    static NOW: Cell<u64> = const { Cell::new(0) };
+}
+
+fn fake_clock() -> u64 {
+    NOW.with(Cell::get)
+}
+
+pub struct Ide {
+    pub host: MockHost,
+    pub plugin: TunnelPlugin,
+}
+
+impl Ide {
+    pub fn new() -> Self {
+        Self::with_capabilities(&CAPABILITIES)
+    }
+
+    pub fn with_capabilities(capabilities: &[&str]) -> Self {
+        NOW.with(|now| now.set(0));
+        let host = MockHost::install().with_capabilities(capabilities);
+        let mut plugin = TunnelPlugin::with_clock(fake_clock);
+        plugin.activate(&Default::default()).unwrap();
+        Self { host, plugin }
+    }
+
+    pub fn advance(&self, ms: u64) {
+        NOW.with(|now| now.set(now.get() + ms));
+    }
+
+    pub fn ctx(&self) -> Invocation<'static> {
+        self.host.invocation()
+    }
+
+    pub fn run(&mut self, id: &str, arg: Option<&str>) -> Result<Option<String>, Error> {
+        let ctx = self.ctx();
+        self.plugin.run_command(id, &ctx, arg)
+    }
+
+    /// Runs `forward-port`, answering the prompt with `input`.
+    pub fn forward(&mut self, input: &str) -> Result<Option<String>, Error> {
+        self.host.answer_next_prompt(Some(&[input]));
+        self.run("forward-port", None)
+    }
+
+    /// Fires the pending timer `id`, as the IDE would, and delivers it.
+    pub fn fire(&mut self, id: &str) {
+        let event = self.host.fire_timer(id).expect("timer is pending");
+        self.deliver(event);
+    }
+
+    pub fn deliver(&mut self, event: Event) {
+        let ctx = self.ctx();
+        self.plugin.handle_events(&[event], &ctx);
+    }
+
+    pub fn notifications(&self) -> Vec<ActionNotification> {
+        self.host.project_notifications().into_iter().map(|(_, n)| n).collect()
+    }
+
+    pub fn errors(&self) -> Vec<ActionNotification> {
+        let is_error = |n: &ActionNotification| n.notification.level == NotificationLevel::Error;
+        self.notifications().into_iter().filter(is_error).collect()
+    }
+}

@@ -27,7 +27,7 @@ pub struct Tunnel {
     pub status: Status,
     pub url: Option<String>,
     pub error: Option<String>,
-    /// The last `OUTPUT_LINES` lines of both streams, in arrival order.
+    /// The last `OUTPUT_LINES` lines of both streams: per poll, stdout lines then stderr lines.
     pub output: Vec<String>,
     pub started_at_ms: u64,
     /// Whether it was started from a window (so a window may show prompts for it).
