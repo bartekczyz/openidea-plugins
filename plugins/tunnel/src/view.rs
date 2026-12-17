@@ -102,7 +102,9 @@ impl TunnelPlugin {
         let (project, root) = window_project(ctx)?;
         self.tunnel_in(ctx, id)?;
         let edited = self.supervisor.edit(id, edit);
-        if edited.is_ok() {
+        // Only a keep-URL the user set changes the stored tunnel: a provider switch that
+        // drops it (Cloudflare can't keep URLs) leaves a kept Dev Tunnels tunnel alone.
+        if edited.is_ok() && edit.keep_url.is_some() {
             self.edited_keep(id, &project);
         }
         let (error, notice) = match edited {

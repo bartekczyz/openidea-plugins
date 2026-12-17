@@ -426,3 +426,15 @@ fn switching_a_stopped_cloudflare_tunnel_to_dev_tunnels_takes_its_options() {
         (&json!("devtunnel"), &json!("Tenant"), &json!(true), &json!("stopped"))
     );
 }
+
+#[test]
+fn switching_a_stopped_kept_dev_tunnel_away_and_back_keeps_its_tunnel() {
+    let mut ide = both_clis();
+    let key = kept_and_running(&mut ide);
+    ide.send(r#"{"op":"stop","id":"t1"}"#).unwrap();
+    update(&mut ide, r#""provider":"cloudflare""#);
+    update(&mut ide, r#""provider":"devtunnel""#);
+    assert_eq!(row(&ide)["keepUrl"], false, "Cloudflare dropped keep-URL");
+    assert_eq!(ide.host.storage()[&key], "private\t1\t1\thttp://localhost:3000", "still kept");
+    assert!(!ide.host.timers().contains_key(DELETE_TIMER), "not deleted");
+}
