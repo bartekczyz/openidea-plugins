@@ -64,6 +64,7 @@ mod tests {
             devtunnel_id: None,
             output_seq: 0,
             auto_start: false,
+            https_port: None,
             from_window: true,
         }
     }

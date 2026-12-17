@@ -70,6 +70,11 @@ pub trait Provider {
     fn local_only(&self) -> bool {
         false
     }
+    /// Why an output line (either stream) of a starting tunnel means it can't come up,
+    /// in words for the user.
+    fn output_failure(&self, _line: &str, _v: Visibility) -> Option<String> {
+        None
+    }
 }
 
 /// One program a tunnel runs: setup runs to exit 0, host runs until stopped.
@@ -86,6 +91,10 @@ pub trait Launch {
     fn next(&mut self, setup_stdout: Option<&str>) -> Result<Step, String>;
     /// The provider's id for the tunnel, once known.
     fn remote_id(&self) -> Option<&str> {
+        None
+    }
+    /// The HTTPS port the tunnel listens on, when the provider assigns one.
+    fn https_port(&self) -> Option<u16> {
         None
     }
 }

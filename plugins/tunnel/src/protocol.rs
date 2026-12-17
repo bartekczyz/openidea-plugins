@@ -238,6 +238,7 @@ mod tests {
             from_window: true,
             keep_url: false,
             devtunnel_id: None,
+            https_port: None,
         }
     }
 

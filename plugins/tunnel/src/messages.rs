@@ -88,21 +88,17 @@ pub(crate) const DEVTUNNELS_NOTE: &str = "Private, organization or public link; 
 pub(crate) const TAILSCALE_NOTE: &str = "Tailnet or public (Funnel) link; needs Tailscale running";
 pub(crate) const TAILNET_LINK_NOTE: &str = "Only people and devices in your tailnet can open it.";
 pub(crate) const TAILSCALE_APP_CLI: &str = "On a Mac with the App Store app, use its Install CLI option, or choose /Applications/Tailscale.app/Contents/MacOS/Tailscale for process:tailscale in Settings › Plugins.";
-#[allow(dead_code)] // used by the plugin wiring
 pub(crate) const TAILSCALE_NOT_RUNNING: &str =
     "Tailscale is not running or not signed in. Start Tailscale, sign in, then retry.";
 
-#[allow(dead_code)] // used by the plugin wiring
 pub(crate) fn enable_funnel(link: &str) -> String {
     format!("Enable Funnel in the Tailscale admin console, then retry: {link}")
 }
 
-#[allow(dead_code)] // used by the plugin wiring
 pub(crate) fn enable_https(link: &str) -> String {
     format!("Enable HTTPS in the Tailscale admin console, then retry: {link}")
 }
 
-#[allow(dead_code)] // used by the plugin wiring
 pub(crate) fn port_in_use(port: u16) -> String {
     format!(
         "HTTPS port {port} is already served by another Tailscale config. Turn it off with `tailscale serve --https={port} off`, or Retry to use another port."

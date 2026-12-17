@@ -1,10 +1,7 @@
 //! Tailscale serve and Funnel through the `tailscale` CLI: command lines, ports and output parsing.
 
-// The output parsing is used by the plugin wiring.
-#![allow(dead_code)]
-
 use crate::messages::{self, PUBLIC_LINK_NOTE, TAILNET_LINK_NOTE, TAILSCALE_NOTE};
-use crate::provider::{Provider, ProviderId, Stream};
+use crate::provider::{Launch, Provider, ProviderId, Step, Stream};
 use crate::target::{Scheme, Target};
 use crate::tunnel::Visibility;
 use openidea_plugin::host::Command;
@@ -70,6 +67,32 @@ impl Provider for Tailscale {
             _ => TAILNET_LINK_NOTE,
         }
     }
+
+    fn output_failure(&self, line: &str, v: Visibility) -> Option<String> {
+        output_failure(line, v)
+    }
+}
+
+/// A foreground `tailscale serve|funnel` on one HTTPS port: no setup step.
+pub struct Serve {
+    command: Command,
+    port: u16,
+}
+
+impl Serve {
+    pub fn new(target: &Target, v: Visibility, port: u16) -> Self {
+        Self { command: command(target, v, port), port }
+    }
+}
+
+impl Launch for Serve {
+    fn next(&mut self, _setup_stdout: Option<&str>) -> Result<Step, String> {
+        Ok(Step::Host(self.command.clone()))
+    }
+
+    fn https_port(&self) -> Option<u16> {
+        Some(self.port)
+    }
 }
 
 /// The HTTPS ports a tunnel of visibility `v` may use, in the order they are handed out.
@@ -125,6 +148,8 @@ fn link_in(line: &str) -> Option<&str> {
 }
 
 /// The admin console link in the output of a tunnel that needs Funnel or HTTPS enabled.
+// Unused until the provider flow offers the enable link.
+#[allow(dead_code)]
 pub fn enable_link(lines: &[String]) -> Option<String> {
     lines.iter().find_map(|line| link_in(line)).map(str::to_string)
 }
@@ -137,7 +162,7 @@ pub fn busy_port(line: &str) -> Option<u16> {
 }
 
 /// Why an output line (any stream) means the tunnel can't start, in words for the user.
-pub fn output_failure(line: &str, v: Visibility) -> Option<String> {
+fn output_failure(line: &str, v: Visibility) -> Option<String> {
     if let Some(link) = link_in(line) {
         return Some(match v {
             Visibility::Public => messages::enable_funnel(link),

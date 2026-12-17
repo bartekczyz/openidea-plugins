@@ -30,7 +30,7 @@ use crate::host_child::HostChild;
 use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
 use crate::ports::{ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, parse_lsof, port_items, suggestions};
-use crate::provider::{HostOnly, Launch, ProviderId, provider};
+use crate::provider::{Launch, ProviderId, provider};
 use crate::supervisor::{Change, NewTunnel, Supervisor, TunnelProcess};
 use crate::target::Target;
 use crate::timer::{is_poll_timer, poll_timer_id, root_hash, timer_tunnel};
@@ -261,8 +261,9 @@ impl TunnelPlugin {
                 Box::new(Setup::new(target.clone(), v, existing))
             }
             ProviderId::Tailscale => {
-                let port = tailscale::assign_port(v, &[], None).unwrap_or(tailscale::FUNNEL_PORTS[0]);
-                Box::new(HostOnly(tailscale::command(target, v, port)))
+                let port = tailscale::assign_port(v, &self.supervisor.tailscale_ports_in_use(), None)
+                    .unwrap_or(tailscale::FUNNEL_PORTS[0]);
+                Box::new(tailscale::Serve::new(target, v, port))
             }
         }
     }

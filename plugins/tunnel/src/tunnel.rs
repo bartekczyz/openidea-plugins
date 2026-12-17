@@ -92,6 +92,8 @@ pub struct Tunnel {
     pub keep_url: bool,
     /// The Dev Tunnels tunnel id, once known.
     pub devtunnel_id: Option<String>,
+    /// The Tailscale HTTPS port the tunnel listens on.
+    pub https_port: Option<u16>,
 }
 
 impl Tunnel {
@@ -137,6 +139,11 @@ impl Tunnel {
     pub fn on_setup_timeout(&mut self) -> bool {
         let reason = messages::step_timeout(self.program(), SETUP_TIMEOUT_MS / 1000);
         self.fail(reason)
+    }
+
+    /// The provider's output says the tunnel can't come up (`message` is for the user).
+    pub fn on_output_failure(&mut self, message: String) -> bool {
+        self.fail(message)
     }
 
     /// The tunnel could not move on to its next step.
@@ -303,6 +310,7 @@ mod tests {
             visibility: Visibility::Public,
             keep_url: false,
             devtunnel_id: None,
+            https_port: None,
         }
     }
 

@@ -167,6 +167,7 @@ mod tests {
             visibility: Visibility::Private,
             keep_url,
             devtunnel_id: Some("abc.euw".into()),
+            https_port: None,
         }
     }
 
