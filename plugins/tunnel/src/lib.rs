@@ -9,6 +9,7 @@ mod login;
 pub mod messages;
 mod notify;
 mod picks;
+mod ports;
 mod protocol;
 mod provider;
 mod store;
@@ -26,6 +27,7 @@ use crate::failure::{Failure, classify};
 use crate::host_child::HostChild;
 use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
+use crate::ports::{ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, parse_lsof, port_items, suggestions};
 use crate::provider::{Launch, ProviderId, provider};
 use crate::supervisor::{Change, NewTunnel, Supervisor, TunnelProcess};
 use crate::target::Target;
@@ -50,6 +52,9 @@ pub struct TunnelPlugin {
     unshown: HashSet<String>,
     deletions: Deletions,
     signing_in: Option<Box<SignIn>>,
+    /// Listening ports found when a project's form or picker last opened, by project root.
+    /// A project absent has none found (not detected yet, or `lsof` is unavailable).
+    detected: HashMap<String, Vec<ListeningPort>>,
     clock: fn() -> u64,
 }
 
@@ -98,6 +103,15 @@ fn window_project(ctx: &Invocation) -> Result<(Project, String), Error> {
     Ok((project, root))
 }
 
+/// The ports something listens on in the project's machine. `None` when `lsof` can't tell
+/// (refused, not installed, untrusted project, not this OS): suggestions are just hidden.
+fn detect_ports(project: &Project) -> Option<Vec<ListeningPort>> {
+    let args = LSOF_ARGS.map(String::from);
+    // lsof exits with 1 when nothing listens or some files are unreadable: use what it printed.
+    let output = project.run_process(LSOF, &args, None).ok()?;
+    Some(parse_lsof(&output.stdout))
+}
+
 /// Warns when a cloudflared config with ingress rules would override the tunnel.
 fn warn_about_config(project: &Project) {
     let paths = CONFIG_DIRS.iter().flat_map(|dir| CONFIG_FILES.iter().map(move |file| format!("{dir}/{file}")));
@@ -116,14 +130,29 @@ impl TunnelPlugin {
             unshown: HashSet::new(),
             deletions: Deletions::default(),
             signing_in: None,
+            detected: HashMap::new(),
             clock,
         }
     }
 
+    /// Looks for listening ports in the project and keeps what it found.
+    fn detect(&mut self, project: &Project, root: &str) {
+        match detect_ports(project) {
+            Some(ports) => self.detected.insert(root.to_string(), ports),
+            None => self.detected.remove(root),
+        };
+    }
+
+    /// The project's detected ports that none of its tunnels forwards yet.
+    fn suggestions_for(&self, root: &str) -> Vec<ListeningPort> {
+        let targets: Vec<&Target> = self.supervisor.tunnels_of(root).map(|t| &t.target).collect();
+        self.detected.get(root).map_or_else(Vec::new, |ports| suggestions(ports, &targets))
+    }
+
     fn forward_port(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
         let (project, root) = window_project(ctx)?;
-        let last = host::storage::get(&last_target_key(&root)).ok().flatten();
-        let input = host::input(messages::TARGET_PROMPT, last.as_deref())?.ok_or(Error::Cancelled)?;
+        self.detect(&project, &root);
+        let input = self.choose_target(&root)?;
         let target = target::parse(&input).map_err(Error::Invalid)?;
         let new = picks::new_tunnel(&root, target)?;
         let (label, id) = (new.target.label(), new.provider);
@@ -136,6 +165,20 @@ impl TunnelPlugin {
             Begin::Refused(error) => return Err(error),
         }
         Ok(None)
+    }
+
+    /// What to forward, as the user typed or picked it: one of the listening ports, or
+    /// what they enter (straight away when no port is suggested).
+    fn choose_target(&self, root: &str) -> Result<String, Error> {
+        let ports = self.suggestions_for(root);
+        if !ports.is_empty() {
+            let key = host::pick(messages::FORWARD_PICK_TITLE, &port_items(&ports))?.ok_or(Error::Cancelled)?;
+            if key != ENTER_KEY {
+                return Ok(key);
+            }
+        }
+        let last = host::storage::get(&last_target_key(root)).ok().flatten();
+        host::input(messages::TARGET_PROMPT, last.as_deref())?.ok_or(Error::Cancelled)
     }
 
     /// Starts a new tunnel from a window and keeps polling it; warns about a cloudflared
@@ -341,6 +384,7 @@ impl TunnelPlugin {
         for id in self.supervisor.stop_project(root) {
             self.delete_remote(&id, None);
         }
+        self.detected.remove(root);
         self.post_state(root, false);
     }
 

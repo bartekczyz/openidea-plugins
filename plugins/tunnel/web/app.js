@@ -19,6 +19,8 @@
     cancel: byId("forward-cancel"),
     error: byId("add-error"),
     note: byId("provider-note"),
+    detected: byId("detected"),
+    chips: byId("detected-chips"),
     unavailable: byId("unavailable"),
     empty: byId("empty"),
     emptyForward: byId("empty-forward"),
@@ -42,7 +44,7 @@
   /**
    * Latest state from the plugin.
    */
-  let state = { tunnels: [], providers: [], lastProvider: null };
+  let state = { tunnels: [], providers: [], lastProvider: null, detected: [] };
 
   /**
    * Id of the selected tunnel row, kept across state updates.
@@ -148,6 +150,7 @@
         tunnels: Array.isArray(message.tunnels) ? message.tunnels : [],
         providers: Array.isArray(message.providers) ? message.providers : [],
         lastProvider: typeof message.lastProvider === "string" ? message.lastProvider : null,
+        detected: validDetected(message.detected),
       };
       render();
     } else if (message.op === "add-result") {
@@ -165,6 +168,19 @@
         els.target.select();
       }
     }
+  }
+
+  /**
+   * Keeps well-formed listening ports: integer port 1..65535 and a string process name.
+   */
+  function validDetected(list) {
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    return list.filter(
+      (item) =>
+        item && Number.isInteger(item.port) && item.port >= 1 && item.port <= 65535 && typeof item.process === "string",
+    );
   }
 
   /**
@@ -186,6 +202,7 @@
 
     renderToolbar();
     renderProviders();
+    renderChips();
     renderTable();
 
     if (!focusKey) {
@@ -194,6 +211,9 @@
     const target = document.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
     if (target) {
       target.focus();
+    } else if (focusKey.startsWith("chip:")) {
+      // The focused chip's port is gone: keep focus in the form.
+      els.target.focus();
     } else if (focusKey.startsWith("row:") || focusKey.startsWith("act:")) {
       // The focused control is gone (row removed or action changed): keep focus in the table.
       const row = (selectedId && rowById(selectedId)) || els.rows.querySelector("tr");
@@ -277,6 +297,38 @@
         return el("li", null, [el("span", { text: reason }), ...actions]);
       });
     els.unavailable.replaceChildren(...items);
+  }
+
+  /**
+   * Renders the "Listening now" chips; only while the form is open and the list is not empty.
+   */
+  function renderChips() {
+    const chips = els.form.hidden ? [] : state.detected.map(renderChip);
+    els.detected.hidden = chips.length === 0;
+    els.chips.replaceChildren(...chips);
+  }
+
+  /**
+   * Creates one chip: a button that fills the target field with the port.
+   */
+  function renderChip(item) {
+    const port = String(item.port);
+    const chip = el(
+      "button",
+      {
+        type: "button",
+        class: "chip",
+        title: `Forward port ${port} (${item.process})`,
+        dataset: { focusKey: `chip:${port}` },
+      },
+      [el("span", { class: "mono", text: port }), el("span", { class: "chip-process", text: item.process })],
+    );
+    chip.addEventListener("click", () => {
+      els.target.value = port;
+      els.error.textContent = "";
+      els.target.focus();
+    });
+    return chip;
   }
 
   /**
@@ -444,6 +496,8 @@
     els.form.hidden = false;
     els.error.textContent = "";
     send({ op: "snapshot" });
+    send({ op: "detect" });
+    renderChips();
     els.target.focus();
     els.target.select();
   }
@@ -454,6 +508,7 @@
   function closeForm() {
     const hadFocus = els.form.contains(document.activeElement);
     els.form.hidden = true;
+    renderChips();
     els.error.textContent = "";
     els.target.value = "";
     pendingAdd = false;

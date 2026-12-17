@@ -55,6 +55,11 @@ impl TunnelPlugin {
                 self.unavailable.clear();
                 Ok(())
             }
+            Request::Detect => {
+                let (project, root) = window_project(ctx)?;
+                self.detect(&project, &root);
+                Ok(())
+            }
             Request::Add { target, provider } => self.add(ctx, &target, &provider),
             Request::Start { id } => stale_ok(self.retry(ctx, &id).map(drop)),
             Request::Stop { id } => stale_ok(self.stop_tunnel(ctx, &id)),
@@ -149,7 +154,9 @@ impl TunnelPlugin {
             ProviderId::all().iter().map(|id| ProviderState::new(provider(*id), self.unavailable.get(id))).collect();
         let last = host::storage::get(&last_provider_key(root)).ok().flatten();
         let last = last.as_deref().unwrap_or(ProviderId::Cloudflare.as_str());
-        let _ = host::post_view_message(VIEW, &protocol::state_json(root, window, &tunnels, &providers, last));
+        let detected = self.suggestions_for(root);
+        let state = protocol::state_json(root, window, &tunnels, &providers, last, &detected);
+        let _ = host::post_view_message(VIEW, &state);
     }
 }
 

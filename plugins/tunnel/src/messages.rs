@@ -133,5 +133,10 @@ pub(crate) fn stopped(count: usize) -> String {
     }
 }
 
+/// Title of the picker of listening ports.
+pub(crate) const FORWARD_PICK_TITLE: &str = "Forward a Port";
+/// The picker item that asks for a port or URL instead.
+pub(crate) const ENTER_TARGET: &str = "Enter a port or URL...";
+
 pub(crate) const UNKNOWN_PROVIDER: &str = "Choose a tunnel provider.";
 pub(crate) const PAGE_VIEW: &str = "The Tunnels window is shown by the plugin's page.";

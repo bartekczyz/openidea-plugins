@@ -12,7 +12,8 @@ Usage
 2. Enter a port (`5173`), `host:port` or an `http(s)` URL (`https://localhost:8443`), then pick **Cloudflare** or **Dev Tunnels** (the last one you used comes first). With Cloudflare the plugin runs `cloudflared tunnel --no-autoupdate --url <target>` from the project folder; Dev Tunnels is below.
 3. When cloudflared prints its URL (usually within seconds), a notification shows it, with **Copy Link** and **Open in Browser**. The link is already on the clipboard.
 4. If the tunnel fails or prints no URL within 30 seconds, the notification says why and offers **Retry**, plus **Open Permissions** or **Install cloudflared** when that is the fix.
-5. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
+5. With `lsof` allowed, the ports your own programs listen on are suggested: **Forward a Port...** first offers them (with the process name, skipping ports already forwarded) next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
+6. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
 
 Anyone with a tunnel's link can open it. A cloudflared `config.yml` with `ingress:` rules overrides `--url` (visitors get 404s), so the plugin warns when it finds one.
 
@@ -39,7 +40,7 @@ Commands
 
 | Command | What it does |
 |---|---|
-| **Forward a Port...** (Tools menu) | Asks for a port or URL and opens a tunnel to it. |
+| **Forward a Port...** (Tools menu) | Offers the ports your programs listen on, or asks for a port or URL, and opens a tunnel to it. |
 | **Stop All Tunnels** | Stops every tunnel of the current project. |
 | Copy Tunnel URL, Open Tunnel URL, Retry Tunnel, Sign In to Dev Tunnels, Open Tunnel Permissions, Install Tunnel CLI | Hidden: the buttons of the notifications. |
 
@@ -64,9 +65,10 @@ Permissions
 | `events` | Stops a project's tunnels when the project closes. |
 | `process:cloudflared` (optional, high risk) | Runs cloudflared to open a quick tunnel to your local port. |
 | `process:devtunnel` (optional, high risk) | Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link. |
+| `process:lsof` (optional) | Lists the ports your own programs listen on, to suggest them when you forward a port. |
 | `fs.read:` cloudflared config folders (optional) | Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves. |
 
-Without the optional permissions the plugin still works where it can: a refused `process:cloudflared` or `process:devtunnel` is reported with a button to open the permissions, and skipping the config folders only disables the ingress warning.
+Without the optional permissions the plugin still works where it can: a refused `process:cloudflared` or `process:devtunnel` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, and skipping the config folders only disables the ingress warning.
 
 Development
 -----------
