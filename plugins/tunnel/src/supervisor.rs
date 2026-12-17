@@ -153,11 +153,6 @@ impl Supervisor {
         self.tunnels_of(project).filter(|t| t.status == Status::Live).count()
     }
 
-    /// Tunnels of a project that are starting or live.
-    pub fn active_count(&self, project: &str) -> usize {
-        self.tunnels_of(project).filter(|t| t.is_active()).count()
-    }
-
     /// Forgets a tunnel, killing its child first. Whether it existed.
     pub fn remove(&mut self, id: &str) -> bool {
         if let Some(mut running) = self.children.remove(id) {
@@ -629,9 +624,9 @@ mod tests {
         start_in(&mut sup, "/q", vec![], 0);
         sup.tick_tunnel(&live, 1);
         sup.stop(&stopped);
-        assert_eq!((sup.live_count("/p"), sup.active_count("/p")), (1, 2));
-        assert_eq!((sup.live_count("/q"), sup.active_count("/q")), (0, 1));
-        assert_eq!((sup.live_count("/none"), sup.active_count("/none")), (0, 0));
+        assert_eq!(sup.live_count("/p"), 1);
+        assert_eq!(sup.live_count("/q"), 0);
+        assert_eq!(sup.live_count("/none"), 0);
         assert_eq!(sup.tunnels_of("/p").count(), 3);
     }
 

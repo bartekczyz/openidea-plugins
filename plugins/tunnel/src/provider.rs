@@ -4,7 +4,7 @@ use crate::messages::PUBLIC_LINK_NOTE;
 use crate::target::Target;
 use openidea_plugin::host::Command;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderId {
     Cloudflare,
 }

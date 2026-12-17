@@ -2,11 +2,14 @@
 #![allow(dead_code)]
 
 use openidea_plugin::mock::{ActionNotification, MockHost};
+use openidea_plugin::views::{ViewEvent, Views};
 use openidea_plugin::{Error, Event, Invocation, NotificationLevel, Plugin};
+use serde_json::Value;
 use std::cell::Cell;
 use tunnel::TunnelPlugin;
 
 pub const ROOT: &str = "/project";
+pub const VIEW: &str = "tunnels";
 pub const CAPABILITIES: [&str; 5] = ["project.read", "storage", "clipboard", "events", "process:cloudflared"];
 
 thread_local! {
@@ -72,5 +75,27 @@ impl Ide {
     pub fn errors(&self) -> Vec<ActionNotification> {
         let is_error = |n: &ActionNotification| n.notification.level == NotificationLevel::Error;
         self.notifications().into_iter().filter(is_error).collect()
+    }
+
+    /// Sends `json` from the Tunnels page, as `openidea.postMessage` would.
+    pub fn send(&mut self, json: &str) -> Result<(), Error> {
+        let ctx = self.ctx();
+        self.plugin.handle(VIEW, ViewEvent::Message(json.into()), &ctx)
+    }
+
+    /// Every message posted to the Tunnels page, parsed.
+    pub fn posted(&self) -> Vec<Value> {
+        let messages = self.host.view_messages().into_iter().filter(|(view, _)| view == VIEW);
+        messages.map(|(_, json)| serde_json::from_str(&json).expect("posted JSON")).collect()
+    }
+
+    /// The messages with this `op`, oldest first.
+    pub fn posted_op(&self, op: &str) -> Vec<Value> {
+        self.posted().into_iter().filter(|m| m["op"] == op).collect()
+    }
+
+    /// The last `state` posted to the page.
+    pub fn last_state(&self) -> Value {
+        self.posted_op("state").pop().expect("a posted state")
     }
 }

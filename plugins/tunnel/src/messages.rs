@@ -97,3 +97,6 @@ pub(crate) fn stopped(count: usize) -> String {
         n => format!("Stopped {n} tunnels."),
     }
 }
+
+pub(crate) const UNKNOWN_PROVIDER: &str = "Choose a tunnel provider.";
+pub(crate) const PAGE_VIEW: &str = "The Tunnels window is shown by the plugin's page.";
