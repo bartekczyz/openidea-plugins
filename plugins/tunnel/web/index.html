@@ -31,7 +31,8 @@
       <button type="button" id="empty-forward" class="link-button">Forward a port to share it with a link</button>
     </div>
 
-    <table id="tunnels" class="tunnels" hidden>
+    <div id="table-wrap" class="table-wrap" hidden>
+    <table id="tunnels" class="tunnels" role="grid" aria-label="Forwarded ports">
       <thead>
         <tr>
           <th scope="col">Name</th>
@@ -45,6 +46,7 @@
       </thead>
       <tbody id="rows"></tbody>
     </table>
+    </div>
 
     <script src="app.js"></script>
   </body>

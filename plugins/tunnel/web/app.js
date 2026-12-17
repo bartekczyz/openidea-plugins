@@ -22,7 +22,7 @@
     unavailable: byId("unavailable"),
     empty: byId("empty"),
     emptyForward: byId("empty-forward"),
-    table: byId("tunnels"),
+    tableWrap: byId("table-wrap"),
     rows: byId("rows"),
   };
 
@@ -32,6 +32,11 @@
    * Project root of the first `state` received; messages for other roots are ignored.
    */
   let project = null;
+
+  /**
+   * Whether a `state` for this project has arrived (the empty state waits for it).
+   */
+  let received = false;
 
   /**
    * Latest state from the plugin.
@@ -134,6 +139,7 @@
       if (message.project !== project) {
         return;
       }
+      received = true;
       state = {
         tunnels: Array.isArray(message.tunnels) ? message.tunnels : [],
         providers: Array.isArray(message.providers) ? message.providers : [],
@@ -141,7 +147,8 @@
       };
       render();
     } else if (message.op === "add-result") {
-      if (message.project !== project) {
+      // A reply nobody waits for (form cancelled meanwhile) must not touch a newer form.
+      if (message.project !== project || !pendingAdd) {
         return;
       }
       pendingAdd = false;
@@ -186,7 +193,11 @@
   function renderToolbar() {
     const live = state.tunnels.filter((tunnel) => tunnel.status === "live").length;
     els.summary.textContent = `${live} live · ${state.tunnels.length} forwarded`;
-    els.stopAll.disabled = !state.tunnels.some(isActive);
+    const disabled = !state.tunnels.some(isActive);
+    if (disabled && document.activeElement === els.stopAll) {
+      els.forwardOpen.focus();
+    }
+    els.stopAll.disabled = disabled;
   }
 
   /**
@@ -276,9 +287,16 @@
     if (selectedId && !tunnels.some((tunnel) => tunnel.id === selectedId)) {
       selectedId = null;
     }
-    els.empty.hidden = tunnels.length > 0;
-    els.table.hidden = tunnels.length === 0;
+    els.empty.hidden = !received || tunnels.length > 0;
+    els.tableWrap.hidden = tunnels.length === 0;
     els.rows.replaceChildren(...tunnels.map(renderRow));
+  }
+
+  /**
+   * Creates a grid cell.
+   */
+  function cell(props, children) {
+    return el("td", { role: "gridcell", ...props }, children);
   }
 
   /**
@@ -288,26 +306,30 @@
     const id = String(tunnel.id);
     const live = tunnel.status === "live" && typeof tunnel.url === "string";
     const row = el("tr", {
+      role: "row",
       tabindex: "0",
       "aria-selected": String(id === selectedId),
       dataset: { id, focusKey: `row:${id}` },
     });
 
     let address;
-    if (live) {
+    if (live && /^https?:\/\//i.test(tunnel.url)) {
       const link = el("a", { href: tunnel.url, class: "mono", text: tunnel.url, dataset: { focusKey: `act:${id}:link` } });
       link.addEventListener("click", (event) => {
         event.preventDefault();
         send({ op: "open", id });
       });
       link.addEventListener("auxclick", (event) => event.preventDefault());
-      address = el("td", null, [link]);
+      address = cell(null, [link]);
+    } else if (live) {
+      address = cell({ class: "mono", text: tunnel.url });
     } else {
-      address = el("td", { class: "reason", text: tunnel.reason == null ? "" : String(tunnel.reason) });
+      const reason = tunnel.reason == null ? "" : String(tunnel.reason);
+      address = cell(null, [el("span", { class: "reason", title: reason, text: reason })]);
     }
 
     const status = String(tunnel.status);
-    const statusCell = el("td", null, [
+    const statusCell = cell(null, [
       el("span", { class: `status status-${status}` }, [
         el("span", { class: "dot", "aria-hidden": "true" }),
         el("span", { text: STATUS_TEXT[status] || status }),
@@ -330,13 +352,13 @@
     actions.push(button("Remove", `act:${id}:remove`, () => send({ op: "remove", id })));
 
     row.append(
-      el("td", { text: String(tunnel.name) }),
-      el("td", { class: "mono", text: String(tunnel.target) }),
+      cell({ text: String(tunnel.name) }),
+      cell({ class: "mono", text: String(tunnel.target) }),
       address,
-      el("td", { text: String(tunnel.providerName || tunnel.provider) }),
-      el("td", { text: String(tunnel.visibility || "") }),
+      cell({ text: String(tunnel.providerName || tunnel.provider) }),
+      cell({ text: String(tunnel.visibility || "") }),
       statusCell,
-      el("td", { class: "actions" }, actions),
+      cell({ class: "actions" }, actions),
     );
     return row;
   }
@@ -383,13 +405,6 @@
     }
   });
 
-  els.rows.addEventListener("focusin", (event) => {
-    const row = rowOf(event);
-    if (row && event.target === row) {
-      select(row.dataset.id);
-    }
-  });
-
   els.rows.addEventListener("keydown", (event) => {
     const row = rowOf(event);
     if (!row || event.target !== row) {
@@ -402,6 +417,7 @@
       const next = event.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
       if (next) {
         event.preventDefault();
+        select(next.dataset.id);
         next.focus();
       }
     }

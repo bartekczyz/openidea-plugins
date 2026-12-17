@@ -190,6 +190,10 @@ a:hover {
 
 /* Table */
 
+.table-wrap {
+  overflow-x: auto;
+}
+
 .tunnels {
   width: 100%;
   border-collapse: collapse;
@@ -226,8 +230,9 @@ a:hover {
   outline-offset: -2px;
 }
 
-.tunnels td.reason {
-  max-width: 32em;
+.tunnels .reason {
+  display: block;
+  max-width: 40em;
   overflow: hidden;
   color: var(--openidea-fg-muted);
   text-overflow: ellipsis;
