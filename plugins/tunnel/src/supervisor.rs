@@ -66,19 +66,23 @@ impl Supervisor {
         if self.is_full() {
             return Err(Error::Invalid(messages::TOO_MANY.into()));
         }
-        let process = spawn(&provider(provider_id).command(&target))?;
+        let provider = provider(provider_id);
+        let process = spawn(&provider.command(&target))?;
         self.next_id += 1;
         let id = format!("t{}", self.next_id);
         self.prune(project);
         self.tunnels.push(Tunnel {
             id: id.clone(),
+            name: target.label(),
             project: project.to_string(),
             target,
             provider: provider_id,
+            visibility: provider.visibility(),
             status: Status::Starting,
             url: None,
             error: None,
             output: Vec::new(),
+            run_lines: 0,
             started_at_ms: now_ms,
             from_window,
         });
@@ -87,22 +91,28 @@ impl Supervisor {
         Ok(id)
     }
 
-    /// Starts a new tunnel like a stopped or failed one, and forgets the old one.
+    /// Starts a stopped or failed tunnel again in place: same id, position and name.
+    /// When the spawn fails nothing changes.
     pub fn retry(
         &mut self,
         id: &str,
         now_ms: u64,
         spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
     ) -> Result<String, Error> {
-        let old = self.tunnel(id).ok_or_else(|| Error::NotFound(id.to_string()))?;
-        if old.is_active() {
+        let tunnel = self.tunnel(id).ok_or_else(|| Error::NotFound(id.to_string()))?;
+        if tunnel.is_active() {
             return Err(Error::Invalid(messages::NOT_RETRYABLE.into()));
         }
-        let (project, target, provider_id, from_window) =
-            (old.project.clone(), old.target.clone(), old.provider, old.from_window);
-        let new_id = self.start(&project, target, provider_id, from_window, now_ms, spawn)?;
-        self.tunnels.retain(|t| t.id != id);
-        Ok(new_id)
+        if self.is_full() {
+            return Err(Error::Invalid(messages::TOO_MANY.into()));
+        }
+        let process = spawn(&provider(tunnel.provider).command(&tunnel.target))?;
+        if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
+            tunnel.restart(now_ms);
+        }
+        self.children
+            .insert(id.to_string(), Running { process, stdout_partial: String::new(), stderr_partial: String::new() });
+        Ok(id.to_string())
     }
 
     /// Reads the output of one tunnel's child and moves the tunnel along.
@@ -134,9 +144,24 @@ impl Supervisor {
         self.tunnels.iter().find(|t| t.id == id)
     }
 
-    #[cfg(test)]
-    fn tunnels(&self, project: &str) -> impl Iterator<Item = &Tunnel> {
+    /// A project's tunnels, oldest first.
+    pub fn tunnels_of(&self, project: &str) -> impl Iterator<Item = &Tunnel> {
         self.tunnels.iter().filter(move |t| t.project == project)
+    }
+
+    /// Tunnels of a project with a URL.
+    pub fn live_count(&self, project: &str) -> usize {
+        self.tunnels_of(project).filter(|t| t.status == Status::Live).count()
+    }
+
+    /// Forgets a tunnel, killing its child first. Whether it existed.
+    pub fn remove(&mut self, id: &str) -> bool {
+        if let Some(mut running) = self.children.remove(id) {
+            running.process.kill();
+        }
+        let before = self.tunnels.len();
+        self.tunnels.retain(|t| t.id != id);
+        self.tunnels.len() != before
     }
 
     /// The ids of every running tunnel, oldest first.
@@ -329,7 +354,7 @@ mod tests {
             Err(Error::Denied("process:cloudflared".into()))
         });
         assert_eq!(result, Err(Error::Denied("process:cloudflared".into())));
-        assert_eq!(sup.tunnels("/p").count(), 0);
+        assert_eq!(sup.tunnels_of("/p").count(), 0);
         let (id, _) = start_in(&mut sup, "/p", vec![], 0);
         assert_eq!(id, "t1");
     }
@@ -526,25 +551,43 @@ mod tests {
     }
 
     #[test]
-    fn retry_starts_a_fresh_tunnel_and_forgets_the_old() {
-        let (mut sup, id, _) = start_one(vec![chunk("", "", Some(1))]);
-        sup.tick("/p", 1);
+    fn retry_restarts_in_place() {
+        let mut sup = Supervisor::default();
+        let (first, _) = start_in(&mut sup, "/p", vec![chunk("", "boom\n", Some(1))], 0);
+        let (second, _) = start_in(&mut sup, "/p", vec![], 0);
+        sup.tick_tunnel(&first, 1);
+        sup.tunnels.iter_mut().find(|t| t.id == first).unwrap().name = "api".into();
         let (process, _) = fake(vec![]);
-        let new_id = sup.retry(&id, 9, |_| Ok(process)).unwrap();
-        assert_eq!(new_id, "t2");
-        assert!(sup.tunnel(&id).is_none());
-        let t = sup.tunnel(&new_id).unwrap();
-        assert_eq!((t.status, t.started_at_ms, t.target.port, t.project.as_str()), (Status::Starting, 9, 3000, "/p"));
-        assert_eq!(sup.tunnels("/p").count(), 1);
+        assert_eq!(sup.retry(&first, 9, |_| Ok(process)), Ok(first.clone()));
+        let ids: Vec<_> = sup.tunnels_of("/p").map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, [first.as_str(), second.as_str()]);
+        let t = sup.tunnel(&first).unwrap();
+        assert_eq!((t.status, t.started_at_ms, t.target.port, t.name.as_str()), (Status::Starting, 9, 3000, "api"));
+        assert_eq!((t.url.clone(), t.error.clone(), t.output.clone()), (None, None, vec!["boom".to_string()]));
+        assert!(sup.is_running(&first));
+        assert_eq!(sup.running_count(), 2);
     }
 
     #[test]
-    fn retry_failure_keeps_the_old_record() {
+    fn retry_failure_changes_nothing() {
         let (mut sup, id, _) = start_one(vec![]);
         sup.stop(&id);
         let result = sup.retry(&id, 1, |_| Err(Error::Failed("no".into())));
         assert_eq!(result, Err(Error::Failed("no".into())));
         assert_eq!(status(&sup, &id), Status::Stopped);
+        assert!(!sup.is_running(&id));
+    }
+
+    #[test]
+    fn retry_at_the_limit_is_refused_without_spawning() {
+        let mut sup = Supervisor::default();
+        let (id, _) = start_in(&mut sup, "/p", vec![], 0);
+        sup.stop(&id);
+        for _ in 0..MAX_RUNNING {
+            start_in(&mut sup, "/q", vec![], 0);
+        }
+        let result = sup.retry(&id, 1, |_| panic!("must not spawn"));
+        assert_eq!(result, Err(Error::Invalid(messages::TOO_MANY.into())));
     }
 
     #[test]
@@ -552,6 +595,47 @@ mod tests {
         let (mut sup, id, _) = start_one(vec![]);
         assert_eq!(sup.retry("nope", 0, |_| Ok(fake(vec![]).0)), Err(Error::NotFound("nope".into())));
         assert_eq!(sup.retry(&id, 0, |_| Ok(fake(vec![]).0)), Err(Error::Invalid(messages::NOT_RETRYABLE.into())));
+    }
+
+    #[test]
+    fn remove_kills_a_running_child_and_forgets_the_tunnel() {
+        let (mut sup, id, handles) = start_one(vec![]);
+        assert!(sup.remove(&id));
+        assert!(handles.killed.get());
+        assert!(sup.tunnel(&id).is_none());
+        assert_eq!(sup.running_count(), 0);
+        assert!(!sup.remove(&id));
+    }
+
+    #[test]
+    fn remove_drops_a_finished_tunnel() {
+        let (mut sup, id, handles) = start_one(vec![]);
+        sup.stop(&id);
+        assert!(sup.remove(&id));
+        assert!(sup.tunnel(&id).is_none());
+        assert!(handles.killed.get());
+    }
+
+    #[test]
+    fn counts_and_listing_are_per_project() {
+        let mut sup = Supervisor::default();
+        let (live, _) = start_in(&mut sup, "/p", vec![chunk("", &format!("{URL_LINE}\n"), None)], 0);
+        let (stopped, _) = start_in(&mut sup, "/p", vec![], 0);
+        start_in(&mut sup, "/p", vec![], 0);
+        start_in(&mut sup, "/q", vec![], 0);
+        sup.tick_tunnel(&live, 1);
+        sup.stop(&stopped);
+        assert_eq!(sup.live_count("/p"), 1);
+        assert_eq!(sup.live_count("/q"), 0);
+        assert_eq!(sup.live_count("/none"), 0);
+        assert_eq!(sup.tunnels_of("/p").count(), 3);
+    }
+
+    #[test]
+    fn new_tunnels_get_name_and_visibility() {
+        let (sup, id, _) = start_one(vec![]);
+        let t = sup.tunnel(&id).unwrap();
+        assert_eq!((t.name.as_str(), t.visibility), ("localhost:3000", "Public"));
     }
 
     #[test]
@@ -569,7 +653,7 @@ mod tests {
         }
         let (live, _) = start_in(&mut sup, "/p", vec![], 0);
         assert!(sup.tunnel(&first).is_none());
-        assert_eq!(sup.tunnels("/p").filter(|t| t.status == Status::Stopped).count(), KEPT_TERMINAL);
+        assert_eq!(sup.tunnels_of("/p").filter(|t| t.status == Status::Stopped).count(), KEPT_TERMINAL);
         assert_eq!(status(&sup, &live), Status::Starting);
         assert_eq!(status(&sup, &keep), Status::Stopped);
     }

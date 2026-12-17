@@ -5,21 +5,28 @@ mod failure;
 mod host_child;
 pub mod messages;
 mod notify;
+mod protocol;
 mod provider;
 mod supervisor;
 mod target;
 mod timer;
 mod tunnel;
+mod view;
+mod window;
 
 use crate::cloudflare::{CONFIG_DIRS, CONFIG_FILES, has_ingress_rules};
-use crate::failure::classify;
+use crate::failure::{Failure, classify};
 use crate::host_child::HostChild;
 use crate::notify::Message;
 use crate::provider::{ProviderId, provider};
 use crate::supervisor::{Change, Supervisor, TunnelProcess};
+use crate::target::Target;
 use crate::timer::{is_poll_timer, poll_timer_id, root_hash, timer_tunnel};
+use crate::tunnel::Tunnel;
+use crate::view::VIEW;
 use openidea_plugin::host::{self, Command};
 use openidea_plugin::{Context, Error, Event, EventKind, Invocation, Plugin, Project, register_plugin};
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -28,6 +35,11 @@ const POLL_MS: u32 = 1000;
 
 pub struct TunnelPlugin {
     supervisor: Supervisor,
+    /// Providers that can't run now (refused or missing), and why.
+    unavailable: HashMap<ProviderId, Failure>,
+    /// Tunnels whose change was found by a poll from another project's window, so their
+    /// own window has yet to show it.
+    unshown: HashSet<String>,
     clock: fn() -> u64,
 }
 
@@ -88,73 +100,96 @@ fn warn_about_config(project: &Project) {
 
 impl TunnelPlugin {
     pub fn with_clock(clock: fn() -> u64) -> Self {
-        Self { supervisor: Supervisor::default(), clock }
+        Self { supervisor: Supervisor::default(), unavailable: HashMap::new(), unshown: HashSet::new(), clock }
     }
 
     fn forward_port(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
         let (project, root) = window_project(ctx)?;
-        let key = last_target_key(&root);
-        let last = host::storage::get(&key).ok().flatten();
+        let last = host::storage::get(&last_target_key(&root)).ok().flatten();
         let input = host::input(messages::TARGET_PROMPT, last.as_deref())?.ok_or(Error::Cancelled)?;
         let target = target::parse(&input).map_err(Error::Invalid)?;
-        self.reap_at_limit(ctx);
-        let now = (self.clock)();
-        let started = self
-            .supervisor
-            .start(&root, target.clone(), ProviderId::Cloudflare, true, now, |command| spawn(&project, command));
-        if started.is_ok() {
-            let _ = host::storage::set(&key, input.trim());
-            warn_about_config(&project);
+        let label = target.label();
+        if let Err(error) = self.start_tunnel(ctx, &project, &root, &input, target, ProviderId::Cloudflare) {
+            report_failure(Some(&project), &label, &error, None);
         }
-        self.after_start(&project, &root, &target.label(), started, None);
         Ok(None)
     }
 
+    /// Starts a new tunnel from a window and keeps polling it; remembers `input` and warns
+    /// about a cloudflared config that would override it. Fails when it can't be polled.
+    fn start_tunnel(
+        &mut self,
+        ctx: &Invocation,
+        project: &Project,
+        root: &str,
+        input: &str,
+        target: Target,
+        provider_id: ProviderId,
+    ) -> Result<String, Error> {
+        self.reap_at_limit(ctx);
+        let now = (self.clock)();
+        let started = self.supervisor.start(root, target, provider_id, true, now, |command| spawn(project, command));
+        self.note_availability(provider_id, started.as_ref().err());
+        let id = started?;
+        self.schedule_poll(root, &id)?;
+        let _ = host::storage::set(&last_target_key(root), input.trim());
+        warn_about_config(project);
+        Ok(id)
+    }
+
     fn retry(&mut self, ctx: &Invocation, id: &str) -> Result<Option<String>, Error> {
-        let tunnel = self.supervisor.tunnel(id).ok_or_else(|| Error::NotFound(messages::NO_TUNNEL.into()))?;
+        let tunnel = self.tunnel_in(ctx, id)?;
         if tunnel.is_active() {
             return Err(Error::Invalid(messages::NOT_RETRYABLE.into()));
         }
-        let (root, label) = (tunnel.project.clone(), tunnel.target.label());
-        let project = project_for(&root, ctx).ok_or_else(|| Error::NotFound(messages::NO_TUNNEL.into()))?;
+        let (root, label, provider_id) = (tunnel.project.clone(), tunnel.target.label(), tunnel.provider);
+        let project = project_for(&root, ctx).ok_or_else(no_tunnel)?;
         self.reap_at_limit(ctx);
         let now = (self.clock)();
         let started = self.supervisor.retry(id, now, |command| spawn(&project, command));
-        self.after_start(&project, &root, &label, started, Some(id));
+        self.note_availability(provider_id, started.as_ref().err());
+        match started {
+            Ok(id) => self.keep_polling(Some(&project), &root, &id),
+            Err(error) => report_failure(Some(&project), &label, &error, Some(id)),
+        }
         Ok(None)
     }
 
     /// Children the host already killed (a closed window) still count against the limit
-    /// until they are polled: poll them all before refusing a start.
+    /// until they are polled: poll them all before refusing a start. The caller's refresh
+    /// shows its own project's tunnels; a change to another project's tunnel is left to
+    /// its own timer (kept even when it stopped), which shows it in its window.
     fn reap_at_limit(&mut self, ctx: &Invocation) {
-        if self.supervisor.is_full() {
-            for id in self.supervisor.all_running_ids() {
-                self.poll_tunnel(&id, ctx);
-            }
+        if !self.supervisor.is_full() {
+            return;
         }
-    }
-
-    /// Keeps polling a started tunnel, or tells the user why it failed. `retry` is the
-    /// tunnel to offer again when the start itself was refused.
-    fn after_start(
-        &mut self,
-        project: &Project,
-        root: &str,
-        label: &str,
-        started: Result<String, Error>,
-        retry: Option<&str>,
-    ) {
-        match started {
-            Ok(id) => self.schedule_poll(Some(project), root, &id),
-            Err(error) => report_failure(Some(project), label, &error, retry),
+        let window = window_root(ctx);
+        for id in self.supervisor.all_running_ids() {
+            let changed = self.poll_changed(&id, ctx);
+            let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { continue };
+            if window.as_ref() == Some(&root) {
+                if !self.supervisor.is_running(&id) {
+                    self.forget_timer(&root, &id);
+                }
+            } else if changed {
+                self.unshown.insert(id);
+            }
         }
     }
 
     /// Schedules the tunnel's next poll. Without a timer nothing would poll it, so a
     /// failure stops the tunnel.
-    fn schedule_poll(&mut self, project: Option<&Project>, root: &str, id: &str) {
-        if let Err(error) = host::schedule(&poll_timer_id(root, id), POLL_MS) {
+    fn schedule_poll(&mut self, root: &str, id: &str) -> Result<(), Error> {
+        let scheduled = host::schedule(&poll_timer_id(root, id), POLL_MS);
+        if scheduled.is_err() {
             self.supervisor.stop(id);
+        }
+        scheduled
+    }
+
+    /// Schedules the tunnel's next poll, or tells the user it stopped.
+    fn keep_polling(&mut self, project: Option<&Project>, root: &str, id: &str) {
+        if let Err(error) = self.schedule_poll(root, id) {
             let label = self.supervisor.tunnel(id).map(|t| t.target.label()).unwrap_or_default();
             report_failure(project, &label, &error, Some(id));
         }
@@ -169,40 +204,86 @@ impl TunnelPlugin {
     fn stop_project(&mut self, root: &str) -> usize {
         let stopped = self.supervisor.stop_project(root);
         for id in &stopped {
-            host::cancel_schedule(&poll_timer_id(root, id));
+            self.forget_timer(root, id);
         }
         stopped.len()
     }
 
-    fn url_of(&self, id: Option<&str>) -> Result<String, Error> {
-        let url = id.and_then(|id| self.supervisor.tunnel(id)).and_then(|t| t.url.clone());
-        url.ok_or_else(|| Error::NotFound(messages::NO_TUNNEL.into()))
+    /// Cancels a tunnel's poll timer: nothing will poll or show it from now on.
+    fn forget_timer(&mut self, root: &str, id: &str) {
+        host::cancel_schedule(&poll_timer_id(root, id));
+        self.unshown.remove(id);
     }
 
+    /// Tunnel `id`, when the call may act on it: with a window, only the window's
+    /// project's tunnels; others are as good as gone.
+    fn tunnel_in(&self, ctx: &Invocation, id: &str) -> Result<&Tunnel, Error> {
+        let window = window_root(ctx);
+        let visible = |t: &&Tunnel| window.as_deref().is_none_or(|root| t.project == root);
+        self.supervisor.tunnel(id).filter(visible).ok_or_else(no_tunnel)
+    }
+
+    /// Stops one tunnel and cancels its timer.
+    fn stop_tunnel(&mut self, ctx: &Invocation, id: &str) -> Result<(), Error> {
+        let root = self.tunnel_in(ctx, id)?.project.clone();
+        self.supervisor.stop(id);
+        self.forget_timer(&root, id);
+        Ok(())
+    }
+
+    /// Forgets a tunnel, stopping it first.
+    fn remove_tunnel(&mut self, ctx: &Invocation, id: &str) -> Result<(), Error> {
+        let root = self.tunnel_in(ctx, id)?.project.clone();
+        self.forget_timer(&root, id);
+        self.supervisor.remove(id);
+        Ok(())
+    }
+
+    fn url_of(&self, ctx: &Invocation, id: Option<&str>) -> Result<String, Error> {
+        let tunnel = self.tunnel_in(ctx, id.unwrap_or_default())?;
+        tunnel.url.clone().ok_or_else(no_tunnel)
+    }
+
+    /// Polls a tunnel; refreshes the window (the one that started it) when its status
+    /// changed, a change is still unshown or it no longer runs. A tunnel that no longer
+    /// runs is not polled again.
     fn on_poll(&mut self, timer: &str, ctx: &Invocation) {
         let Some(id) = timer_tunnel(timer).map(String::from) else { return };
+        let unshown = self.unshown.remove(&id);
         let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { return };
-        if self.poll_tunnel(&id, ctx) {
-            self.schedule_poll(project_for(&root, ctx).as_ref(), &root, &id);
+        let changed = self.poll_changed(&id, ctx);
+        if self.supervisor.is_running(&id) {
+            self.keep_polling(project_for(&root, ctx).as_ref(), &root, &id);
+        }
+        if changed || unshown || !self.supervisor.is_running(&id) {
+            self.refresh(ctx);
         }
     }
 
-    /// Reads a tunnel's child and announces what changed. Whether it still runs; when it
-    /// does not, its timer is cancelled.
+    /// Polls a tunnel: whether a window should show it again (its status changed or it
+    /// stopped running).
+    fn poll_changed(&mut self, id: &str, ctx: &Invocation) -> bool {
+        let before = self.supervisor.tunnel(id).map(|t| t.status);
+        let running = self.poll_tunnel(id, ctx);
+        !running || self.supervisor.tunnel(id).map(|t| t.status) != before
+    }
+
+    /// Reads a tunnel's child and announces what changed. Whether it still runs.
     fn poll_tunnel(&mut self, id: &str, ctx: &Invocation) -> bool {
         let changes = self.supervisor.tick_tunnel(id, (self.clock)());
         for change in &changes {
             self.announce(change, ctx);
         }
-        let running = self.supervisor.is_running(id);
-        if !running && let Some(tunnel) = self.supervisor.tunnel(id) {
-            host::cancel_schedule(&poll_timer_id(&tunnel.project, id));
-        }
-        running
+        self.supervisor.is_running(id)
     }
 
+    /// Stops the project's tunnels but keeps their timers: each fires once more in the
+    /// window that started it, which then shows its current project (clearing the badge
+    /// and status item when that window now shows another one). The event has no window,
+    /// so the state posted here only updates a page still on this project.
     fn on_project_closed(&mut self, root: &str) {
-        self.stop_project(root);
+        self.supervisor.stop_project(root);
+        self.post_state(root, false);
     }
 
     fn announce(&self, change: &Change, ctx: &Invocation) {
@@ -239,16 +320,20 @@ impl Plugin for TunnelPlugin {
     }
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
-        match id {
+        let result = match id {
             "forward-port" => self.forward_port(ctx),
             "stop-all" => self.stop_all(ctx),
+            "stop" => self.stop_tunnel(ctx, arg.unwrap_or_default()).map(|()| None),
             "retry" => self.retry(ctx, arg.unwrap_or_default()),
-            "copy-url" => host::copy_to_clipboard(&self.url_of(arg)?).map(|()| None),
-            "open-url" => host::open_url(&self.url_of(arg)?).map(|()| None),
+            "copy-url" => self.url_of(ctx, arg).and_then(|url| host::copy_to_clipboard(&url)).map(|()| None),
+            "open-url" => self.url_of(ctx, arg).and_then(|url| host::open_url(&url)).map(|()| None),
             "open-permissions" => host::open_permissions().map(|()| None),
             "install-cli" => open_install_page(arg).map(|()| None),
+            "show" => host::reveal_view(VIEW).map(|()| None),
             _ => Err(format!("unknown command {id}").into()),
-        }
+        };
+        self.refresh(ctx);
+        result
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
@@ -262,9 +347,18 @@ impl Plugin for TunnelPlugin {
     }
 }
 
+/// The root of the calling window's project.
+fn window_root(ctx: &Invocation) -> Option<String> {
+    ctx.project().and_then(|p| p.root().ok())
+}
+
+fn no_tunnel() -> Error {
+    Error::NotFound(messages::NO_TUNNEL.into())
+}
+
 fn open_install_page(provider_id: Option<&str>) -> Result<(), Error> {
     let id = provider_id.and_then(ProviderId::parse).unwrap_or(ProviderId::Cloudflare);
     host::open_url(provider(id).install_url())
 }
 
-register_plugin!(TunnelPlugin);
+register_plugin!(TunnelPlugin, views);

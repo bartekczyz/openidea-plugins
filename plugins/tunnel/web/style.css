@@ -1,0 +1,287 @@
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body {
+  margin: 0;
+  background: transparent;
+  color: var(--openidea-fg);
+  font-family: var(--openidea-font-ui);
+  font-size: var(--openidea-font-size);
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.mono {
+  font-family: var(--openidea-font-mono);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+:focus-visible {
+  outline: 2px solid var(--openidea-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Controls */
+
+button,
+input,
+select {
+  font: inherit;
+  color: var(--openidea-fg);
+}
+
+button {
+  padding: 1px 8px;
+  border: 1px solid var(--openidea-border);
+  border-radius: 4px;
+  background: var(--openidea-bg-elevated);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover:not(:disabled) {
+  background: var(--openidea-bg-hover);
+}
+
+button:disabled {
+  color: var(--openidea-fg-muted);
+  cursor: default;
+  opacity: 0.6;
+}
+
+button.primary {
+  border-color: var(--openidea-accent);
+  background: var(--openidea-accent);
+  color: var(--openidea-fg-on-accent);
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--openidea-accent);
+  filter: brightness(1.1);
+}
+
+.link-button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--openidea-link);
+}
+
+.link-button:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+input,
+select {
+  padding: 1px 6px;
+  border: 1px solid var(--openidea-border);
+  border-radius: 4px;
+  background: var(--openidea-bg-input);
+}
+
+a {
+  color: var(--openidea-link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Toolbar */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--openidea-border);
+}
+
+.summary {
+  margin-left: auto;
+  color: var(--openidea-fg-muted);
+}
+
+/* Forward form */
+
+.forward-form {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--openidea-border);
+  background: var(--openidea-bg-elevated);
+}
+
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#target {
+  width: 18em;
+}
+
+.forward-form p,
+.unavailable {
+  margin: 4px 0 0;
+}
+
+.forward-form p:empty {
+  display: none;
+}
+
+.error {
+  color: var(--openidea-danger);
+}
+
+.note {
+  color: var(--openidea-fg-muted);
+}
+
+.unavailable {
+  padding: 0;
+  list-style: none;
+  color: var(--openidea-warning);
+}
+
+.unavailable li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* Empty state */
+
+.empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px;
+  color: var(--openidea-fg-muted);
+}
+
+.empty p {
+  margin: 0;
+}
+
+/* Table */
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.tunnels {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.tunnels th {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--openidea-border);
+  color: var(--openidea-fg-muted);
+  font-weight: normal;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.tunnels td {
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.tunnels tbody tr {
+  cursor: default;
+}
+
+.tunnels tbody tr:hover {
+  background: var(--openidea-bg-hover);
+}
+
+.tunnels tbody tr[aria-selected="true"] {
+  background: var(--openidea-bg-selected);
+  color: var(--openidea-fg-strong);
+}
+
+.tunnels tbody tr:focus-visible {
+  outline-offset: -2px;
+}
+
+.tunnels .reason {
+  display: block;
+  max-width: 40em;
+  overflow: hidden;
+  color: var(--openidea-fg-muted);
+  text-overflow: ellipsis;
+}
+
+.actions button + button {
+  margin-left: 4px;
+}
+
+/* Status */
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--openidea-fg-muted);
+}
+
+.status-live .dot {
+  background: var(--openidea-success);
+}
+
+.status-starting .dot {
+  background: var(--openidea-info);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.status-failed .dot {
+  background: var(--openidea-danger);
+}
+
+.status-failed {
+  color: var(--openidea-danger);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-starting .dot {
+    animation: none;
+  }
+}

@@ -40,12 +40,15 @@ fn stop_all_needs_a_project() {
 }
 
 #[test]
-fn project_closed_stops_tunnels_and_cancels_the_timer() {
+fn project_closed_stops_tunnels_and_their_timers_fire_once_more() {
     let mut ide = Ide::new();
     ide.forward("5173").unwrap();
-    assert_eq!(ide.host.timers().len(), 1);
+    let id = timer_id(&ide);
     ide.deliver(Event::ProjectClosed(ROOT.into()));
-    assert!(ide.host.timers().is_empty());
+    assert_eq!(timer_ids(&ide), [id.as_str()], "kept for the last refresh of its window");
+    ide.fire(&id);
+    assert!(ide.host.timers().is_empty(), "a stopped tunnel is not polled again");
+    assert!(ide.notifications().is_empty());
     assert_eq!(ide.run("stop-all", None), Ok(Some("No tunnels are running.".into())));
 }
 
@@ -84,8 +87,8 @@ fn a_tunnel_without_a_url_fails_after_the_timeout_and_can_be_retried() {
 
     assert_eq!(ide.run(&retry.command, retry.argument.as_deref()), Ok(None));
     assert_eq!(ide.host.timers().len(), 1);
-    // The old tunnel is gone: it can't be retried twice.
-    assert_eq!(ide.run("retry", retry.argument.as_deref()), Err(Error::NotFound(NO_TUNNEL.into())));
+    // The same tunnel runs again: it can't be retried twice.
+    assert!(matches!(ide.run("retry", retry.argument.as_deref()), Err(Error::Invalid(_))));
 }
 
 #[test]
@@ -161,21 +164,33 @@ fn a_failed_tunnel_does_not_stop_the_polling_of_another() {
 }
 
 #[test]
-fn stop_all_and_project_close_cancel_every_timer_of_the_project() {
+fn stop_all_cancels_every_timer_of_the_project() {
     let mut ide = Ide::new();
     ide.forward("5173").unwrap();
     ide.forward("3000").unwrap();
+    ide.host.set_project_root(Some("/other"));
+    ide.forward("8080").unwrap();
+    ide.host.set_project_root(Some(ROOT));
     ide.run("stop-all", None).unwrap();
-    assert!(ide.host.timers().is_empty());
+    let left = timer_ids(&ide);
+    assert_eq!(left.len(), 1);
+    assert!(left[0].ends_with(":t3"), "{left:?}");
+}
 
+#[test]
+fn project_close_keeps_polling_only_the_other_projects() {
+    let mut ide = Ide::new();
     ide.forward("5173").unwrap();
     ide.forward("3000").unwrap();
     ide.host.set_project_root(Some("/other"));
     ide.forward("8080").unwrap();
     ide.deliver(Event::ProjectClosed(ROOT.into()));
+    for id in timer_ids(&ide) {
+        ide.fire(&id);
+    }
     let left = timer_ids(&ide);
     assert_eq!(left.len(), 1);
-    assert!(left[0].ends_with(":t5"), "{left:?}");
+    assert!(left[0].ends_with(":t3"), "{left:?}");
 }
 
 #[test]

@@ -43,6 +43,25 @@ pub(crate) const TARGET_PROMPT: &str = "Port or URL to share";
 pub const NO_TUNNEL: &str = "That tunnel is no longer running.";
 const NO_TUNNELS: &str = "No tunnels are running.";
 
+pub(crate) fn waiting_for(program: &str) -> String {
+    format!("Waiting for {program}...")
+}
+
+pub(crate) const NOT_FORWARDED: &str = "Not forwarded";
+
+pub(crate) const COPY_URL: &str = "Copy URL";
+pub(crate) const OPEN: &str = "Open";
+pub(crate) const STOP: &str = "Stop";
+pub(crate) const FORWARD_A_PORT: &str = "Forward a Port...";
+pub(crate) const SHOW_TUNNELS: &str = "Show Tunnels";
+
+pub(crate) fn tunnel_count(count: usize) -> String {
+    match count {
+        1 => "1 tunnel".into(),
+        n => format!("{n} tunnels"),
+    }
+}
+
 pub(crate) const COPY_LINK: &str = "Copy Link";
 pub(crate) const OPEN_IN_BROWSER: &str = "Open in Browser";
 pub(crate) const RETRY: &str = "Retry";
@@ -78,3 +97,6 @@ pub(crate) fn stopped(count: usize) -> String {
         n => format!("Stopped {n} tunnels."),
     }
 }
+
+pub(crate) const UNKNOWN_PROVIDER: &str = "Choose a tunnel provider.";
+pub(crate) const PAGE_VIEW: &str = "The Tunnels window is shown by the plugin's page.";

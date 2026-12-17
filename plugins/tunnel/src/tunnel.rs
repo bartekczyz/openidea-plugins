@@ -20,15 +20,22 @@ pub enum Status {
 #[derive(Clone, Debug)]
 pub struct Tunnel {
     pub id: String,
+    /// What the window shows; starts as the target's label.
+    pub name: String,
     /// Root of the project that owns it.
     pub project: String,
     pub target: Target,
     pub provider: ProviderId,
+    /// Who can open the link, as the provider's default says.
+    pub visibility: &'static str,
     pub status: Status,
     pub url: Option<String>,
     pub error: Option<String>,
     /// The last `OUTPUT_LINES` lines of both streams: per poll, stdout lines then stderr lines.
     pub output: Vec<String>,
+    /// How many lines the current run pushed (at most `OUTPUT_LINES`): the tail of
+    /// `output` that belongs to it.
+    pub run_lines: usize,
     pub started_at_ms: u64,
     /// Whether it was started from a window (so a window may show prompts for it).
     pub from_window: bool,
@@ -52,7 +59,8 @@ impl Tunnel {
 
     /// A tunnel never exits successfully on its own, so any exit is a failure.
     pub fn on_exit(&mut self, code: i32) -> bool {
-        let last = self.output.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
+        let run = &self.output[self.output.len().saturating_sub(self.run_lines)..];
+        let last = run.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
         let last = last.map(shorten);
         let reason = messages::exited(self.program(), code, last.as_deref());
         self.fail(reason)
@@ -82,8 +90,33 @@ impl Tunnel {
         true
     }
 
+    /// Why the tunnel is not live (`None` when it is).
+    pub fn reason(&self) -> Option<String> {
+        match self.status {
+            Status::Live => None,
+            Status::Starting => Some(messages::waiting_for(self.program())),
+            Status::Failed => self.error.clone(),
+            Status::Stopped => Some(messages::NOT_FORWARDED.into()),
+        }
+    }
+
+    /// Stopped or failed -> Starting again, keeping the output (a new run starts in it).
+    /// Ignored while active.
+    pub fn restart(&mut self, now_ms: u64) -> bool {
+        if self.is_active() {
+            return false;
+        }
+        self.status = Status::Starting;
+        self.url = None;
+        self.error = None;
+        self.run_lines = 0;
+        self.started_at_ms = now_ms;
+        true
+    }
+
     pub fn push_output(&mut self, line: &str) {
         self.output.push(line.to_string());
+        self.run_lines = (self.run_lines + 1).min(OUTPUT_LINES);
         let excess = self.output.len().saturating_sub(OUTPUT_LINES);
         self.output.drain(..excess);
     }
@@ -121,13 +154,16 @@ mod tests {
     fn tunnel(status: Status) -> Tunnel {
         Tunnel {
             id: "t1".into(),
+            name: "localhost:3000".into(),
             project: "/p".into(),
             target: parse("3000").unwrap(),
             provider: ProviderId::Cloudflare,
+            visibility: "Public",
             status,
             url: None,
             error: None,
             output: vec![],
+            run_lines: 0,
             started_at_ms: 0,
             from_window: true,
         }
@@ -237,6 +273,66 @@ mod tests {
         let mut t = tunnel(Status::Failed);
         assert!(!t.stop());
         assert_eq!(t.status, Status::Failed);
+    }
+
+    #[test]
+    fn reason_per_status() {
+        let mut t = tunnel(Status::Starting);
+        assert_eq!(t.reason().as_deref(), Some("Waiting for cloudflared..."));
+        t.on_url("https://a.trycloudflare.com");
+        assert_eq!(t.reason(), None);
+        t.on_exit(1);
+        assert_eq!(t.reason().as_deref(), Some("cloudflared exited with code 1"));
+        assert_eq!(tunnel(Status::Stopped).reason().as_deref(), Some("Not forwarded"));
+    }
+
+    #[test]
+    fn restart_resets_a_finished_tunnel_and_keeps_output() {
+        for status in [Status::Failed, Status::Stopped] {
+            let mut t = tunnel(status);
+            t.error = Some("boom".into());
+            t.push_output("old line");
+            assert!(t.restart(42));
+            assert_eq!((t.status, t.url.clone(), t.error.clone(), t.started_at_ms), (Status::Starting, None, None, 42));
+            assert_eq!(t.output, ["old line"]);
+            assert_eq!(t.run_lines, 0);
+        }
+    }
+
+    #[test]
+    fn an_exit_after_a_restart_quotes_only_the_new_run() {
+        let mut t = tunnel(Status::Starting);
+        t.push_output("old: port in use");
+        assert!(t.on_exit(1));
+        assert!(t.restart(5));
+        assert!(t.on_exit(2));
+        assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 2"));
+
+        assert!(t.restart(6));
+        t.push_output("new: bad config");
+        t.push_output("");
+        assert!(t.on_exit(3));
+        assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 3: new: bad config"));
+    }
+
+    #[test]
+    fn a_run_longer_than_the_kept_output_quotes_its_last_line() {
+        let mut t = tunnel(Status::Starting);
+        for i in 0..OUTPUT_LINES + 5 {
+            t.push_output(&format!("line {i}"));
+        }
+        assert_eq!(t.run_lines, OUTPUT_LINES);
+        t.on_exit(1);
+        assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 1: line 204"));
+    }
+
+    #[test]
+    fn restart_is_ignored_while_active() {
+        for status in [Status::Starting, Status::Live] {
+            let mut t = tunnel(status);
+            assert!(!t.restart(9));
+            assert_eq!((t.status, t.started_at_ms), (status, 0));
+        }
     }
 
     #[test]
