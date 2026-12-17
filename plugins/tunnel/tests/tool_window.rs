@@ -101,6 +101,7 @@ fn a_refused_capability_makes_the_provider_unavailable_with_a_fix() {
 
     ide.send(r#"{"op":"fix","provider":"cloudflare","fix":"permissions"}"#).unwrap();
     assert_eq!(ide.host.opened_permissions(), 1);
+    assert_eq!(ide.last_state()["providers"][0]["available"], true, "the next add tries again");
     ide.send(r#"{"op":"fix","provider":"cloudflare","fix":"install"}"#).unwrap();
     assert_eq!(
         ide.host.opened_urls(),
@@ -131,22 +132,30 @@ fn stop_start_and_remove_a_tunnel() {
 }
 
 #[test]
-fn requests_for_an_unknown_tunnel_fail_and_still_refresh() {
+fn requests_for_an_unknown_tunnel_are_ignored_and_refresh() {
     let mut ide = Ide::new();
     for op in ["stop", "start", "remove", "copy", "open"] {
         let before = ide.posted_op("state").len();
-        let result = ide.send(&format!(r#"{{"op":"{op}","id":"t9"}}"#));
-        assert_eq!(result, Err(Error::NotFound(NO_TUNNEL.into())), "{op}");
+        assert_eq!(ide.send(&format!(r#"{{"op":"{op}","id":"t9"}}"#)), Ok(()), "{op}");
         assert_eq!(ide.posted_op("state").len(), before + 1, "{op}");
     }
+}
+
+#[test]
+fn starting_an_active_tunnel_is_ignored() {
+    let mut ide = Ide::new();
+    ide.send(ADD_5173).unwrap();
+    assert_eq!(ide.send(r#"{"op":"start","id":"t1"}"#), Ok(()));
+    assert_eq!(statuses(&ide), ["starting"]);
+    assert!(ide.errors().is_empty());
 }
 
 #[test]
 fn copy_and_open_need_a_live_tunnel() {
     let mut ide = Ide::new();
     ide.send(ADD_5173).unwrap();
-    assert_eq!(ide.send(r#"{"op":"copy","id":"t1"}"#), Err(Error::NotFound(NO_TUNNEL.into())));
-    assert_eq!(ide.send(r#"{"op":"open","id":"t1"}"#), Err(Error::NotFound(NO_TUNNEL.into())));
+    assert_eq!(ide.send(r#"{"op":"copy","id":"t1"}"#), Ok(()));
+    assert_eq!(ide.send(r#"{"op":"open","id":"t1"}"#), Ok(()));
     assert_eq!(ide.host.clipboard(), None);
     assert!(ide.host.opened_urls().is_empty());
 }
@@ -253,4 +262,57 @@ fn a_poll_refreshes_the_window_only_when_something_changed() {
     assert_eq!(statuses(&ide), ["failed"]);
     let reason = tunnels(&ide.last_state())[0]["reason"].as_str().unwrap().to_owned();
     assert!(reason.contains("printed no URL"), "{reason}");
+}
+
+#[test]
+fn a_snapshot_tries_unavailable_providers_again() {
+    let mut ide = Ide::with_capabilities(&NO_PROCESS);
+    ide.send(ADD_5173).unwrap();
+    assert_eq!(ide.last_state()["providers"][0]["available"], false);
+    ide.send(r#"{"op":"snapshot"}"#).unwrap();
+    assert_eq!(ide.last_state()["providers"][0]["available"], true);
+}
+
+#[test]
+fn a_window_acts_only_on_its_own_tunnels() {
+    let mut ide = Ide::new();
+    ide.send(ADD_5173).unwrap();
+    ide.host.set_project_root(Some("/other"));
+    for op in ["stop", "remove"] {
+        assert_eq!(ide.send(&format!(r#"{{"op":"{op}","id":"t1"}}"#)), Ok(()), "{op}");
+    }
+    assert_eq!(ide.run("stop", Some("t1")), Err(Error::NotFound(NO_TUNNEL.into())));
+    assert_eq!(ide.host.timers().len(), 1, "t1 still runs");
+    ide.host.set_project_root(Some(ROOT));
+    ide.send(r#"{"op":"snapshot"}"#).unwrap();
+    assert_eq!(statuses(&ide), ["starting"]);
+}
+
+#[test]
+fn an_add_that_cannot_be_polled_fails() {
+    let mut ide = Ide::new();
+    for n in 0..16 {
+        openidea_plugin::host::schedule(&format!("other:{n}"), 1000).unwrap();
+    }
+    ide.send(ADD_5173).unwrap();
+    let error = ide.posted_op("add-result")[0]["error"].as_str().unwrap().to_owned();
+    assert!(error.contains("at most 16 timers"), "{error}");
+    assert_eq!(statuses(&ide), ["stopped"]);
+    assert!(stored(&ide, "last-").is_empty());
+}
+
+#[test]
+fn reaping_at_the_limit_posts_the_projects_that_changed() {
+    let mut ide = Ide::new();
+    for port in 3000..3008 {
+        ide.send(&format!(r#"{{"op":"add","target":"{port}","provider":"cloudflare"}}"#)).unwrap();
+    }
+    ide.advance(30_000);
+    ide.host.set_project_root(Some("/other"));
+    ide.send(ADD_5173).unwrap();
+    let reaped: Vec<Value> = ide.posted_op("state").into_iter().filter(|s| s["project"] == ROOT).collect();
+    let last = reaped.last().unwrap();
+    assert!(tunnels(last).iter().all(|t| t["status"] == "failed"), "{last}");
+    assert_eq!(ide.last_state()["project"], "/other");
+    assert_eq!(statuses(&ide), ["starting"]);
 }

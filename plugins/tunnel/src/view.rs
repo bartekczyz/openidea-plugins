@@ -18,6 +18,15 @@ fn last_provider_key(root: &str) -> String {
     format!("last-provider:{}", root_hash(root))
 }
 
+/// A page request about a tunnel that is gone, not in this window or not in the state
+/// it expected is a race with the page, not a failure: the state that follows corrects it.
+fn stale_ok(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Err(Error::NotFound(_) | Error::Invalid(_)) => Ok(()),
+        other => other,
+    }
+}
+
 fn check_view(view: &str) -> Result<(), Error> {
     if view == VIEW { Ok(()) } else { Err(Error::NotFound(view.into())) }
 }
@@ -43,17 +52,36 @@ impl Views for TunnelPlugin {
 impl TunnelPlugin {
     fn dispatch(&mut self, request: Request, ctx: &Invocation) -> Result<(), Error> {
         match request {
-            // The refresh after every request posts the state.
-            Request::Snapshot => Ok(()),
+            // A (re)loaded page tries every provider again. The refresh after every
+            // request posts the state.
+            Request::Snapshot => {
+                self.unavailable.clear();
+                Ok(())
+            }
             Request::Add { target, provider } => self.add(ctx, &target, &provider),
-            Request::Start { id } => self.retry(ctx, &id).map(drop),
-            Request::Stop { id } => self.stop_tunnel(&id),
+            Request::Start { id } => stale_ok(self.retry(ctx, &id).map(drop)),
+            Request::Stop { id } => stale_ok(self.stop_tunnel(ctx, &id)),
             Request::StopAll => self.stop_all(ctx).map(drop),
-            Request::Remove { id } => self.remove_tunnel(&id),
-            Request::Copy { id } => self.url_of(Some(&id)).and_then(|url| host::copy_to_clipboard(&url)),
-            Request::Open { id } => self.url_of(Some(&id)).and_then(|url| host::open_url(&url)),
-            Request::Fix { provider, fix: FixKind::Install } => open_install_page(Some(&provider)),
-            Request::Fix { fix: FixKind::Permissions, .. } => host::open_permissions(),
+            Request::Remove { id } => stale_ok(self.remove_tunnel(ctx, &id)),
+            Request::Copy { id } => self.live_url(ctx, &id).map_or(Ok(()), |url| host::copy_to_clipboard(&url)),
+            Request::Open { id } => self.live_url(ctx, &id).map_or(Ok(()), |url| host::open_url(&url)),
+            Request::Fix { provider, fix } => self.fix(&provider, fix),
+        }
+    }
+
+    /// The URL of a live tunnel of the window; `None` for a stale id.
+    fn live_url(&self, ctx: &Invocation, id: &str) -> Option<String> {
+        self.url_of(ctx, Some(id)).ok()
+    }
+
+    /// Opens a fix for a provider; the next start tries it again.
+    fn fix(&mut self, provider_id: &str, fix: FixKind) -> Result<(), Error> {
+        if let Some(id) = ProviderId::parse(provider_id) {
+            self.unavailable.remove(&id);
+        }
+        match fix {
+            FixKind::Install => open_install_page(Some(provider_id)),
+            FixKind::Permissions => host::open_permissions(),
         }
     }
 
@@ -81,15 +109,16 @@ impl TunnelPlugin {
         Ok(())
     }
 
-    /// Marks a provider unavailable when a start failed for a reason the user must fix
-    /// (refused, missing or untrusted); a successful start clears it.
+    /// Marks a provider unavailable when a start failed for a reason with a fix (refused
+    /// or missing); a successful start clears it. An untrusted project is the project's
+    /// state, not the provider's.
     pub(crate) fn note_availability(&mut self, id: ProviderId, error: Option<&Error>) {
         let Some(error) = error else {
             self.unavailable.remove(&id);
             return;
         };
         let failure = classify(error, provider(id).program());
-        if matches!(error, Error::Denied(_)) || !failure.fixes.is_empty() {
+        if !failure.fixes.is_empty() {
             self.unavailable.insert(id, failure);
         }
     }
@@ -153,7 +182,7 @@ mod tests {
             .supervisor
             .start(ROOT, target, ProviderId::Cloudflare, false, 0, |_| Ok(Box::new(Cloudflared(false))));
         let id = start.unwrap();
-        plugin.schedule_poll(None, ROOT, &id);
+        plugin.schedule_poll(ROOT, &id).unwrap();
         let timer = poll_timer_id(ROOT, &id);
         let event = host.fire_timer(&timer).unwrap();
         plugin.handle_events(&[event], &host.invocation());
@@ -207,11 +236,20 @@ mod tests {
         let id = ProviderId::Cloudflare;
         plugin.note_availability(id, Some(&Error::Failed("boom".into())));
         assert!(plugin.unavailable.is_empty(), "nothing to fix");
-        plugin.note_availability(id, Some(&Error::Denied("project is not trusted".into())));
-        assert_eq!(plugin.unavailable[&id].fixes, []);
+        plugin.note_availability(id, Some(&Error::Denied("project is not trusted for process execution".into())));
+        assert!(plugin.unavailable.is_empty(), "an untrusted project is not the provider's fault");
         plugin.note_availability(id, Some(&Error::Denied("process:cloudflared".into())));
         assert_eq!(plugin.unavailable[&id].message, messages::not_allowed("cloudflared"));
         plugin.note_availability(id, None);
         assert!(plugin.unavailable.is_empty());
+    }
+
+    #[test]
+    fn stale_requests_are_not_errors() {
+        assert_eq!(stale_ok(Ok(())), Ok(()));
+        assert_eq!(stale_ok(Err(Error::NotFound("t9".into()))), Ok(()));
+        assert_eq!(stale_ok(Err(Error::Invalid("active".into()))), Ok(()));
+        assert_eq!(stale_ok(Err(Error::Failed("boom".into()))), Err(Error::Failed("boom".into())));
+        assert_eq!(stale_ok(Err(Error::Denied("x".into()))), Err(Error::Denied("x".into())));
     }
 }
