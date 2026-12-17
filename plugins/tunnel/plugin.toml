@@ -1,0 +1,74 @@
+id = "bartek.tunnel"
+name = "Tunnel"
+version = "0.1.0"
+description = "Shares a local port or URL with a public link through a tunnel CLI. Cloudflare quick tunnels for now."
+authors = ["Bartek Czyż"]
+license = "Apache-2.0"
+homepage = "https://github.com/bartekczyz/openidea-plugins/tree/main/plugins/tunnel"
+categories = ["tools"]
+icon = "icon.svg"
+icon-dark = "icon_dark.svg"
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+required = ["project.read", "storage", "clipboard", "events"]
+optional = [
+  "process:cloudflared",
+  "fs.read:~/.cloudflared",
+  "fs.read:~/.cloudflare-warp",
+  "fs.read:~/cloudflare-warp",
+  "fs.read:/etc/cloudflared",
+  "fs.read:/usr/local/etc/cloudflared",
+]
+
+[capabilities.reasons]
+"project.read" = "Finds the project's root folder to run tunnels from and to stop them when the project closes."
+"storage" = "Remembers the last port you shared."
+"clipboard" = "Copies a tunnel's public URL on request."
+"events" = "Stops a project's tunnels when the project closes."
+"process:cloudflared" = "Runs cloudflared to open a quick tunnel to your local port."
+"fs.read:~/.cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
+"fs.read:~/.cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
+"fs.read:~/cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
+"fs.read:/etc/cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
+"fs.read:/usr/local/etc/cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
+
+[[contributes.commands]]
+id = "forward-port"
+title = "Forward a Port..."
+category = "Tunnel"
+
+[[contributes.commands]]
+id = "stop-all"
+title = "Stop All Tunnels"
+category = "Tunnel"
+
+[[contributes.commands]]
+id = "copy-url"
+title = "Copy Tunnel URL"
+hidden = true
+
+[[contributes.commands]]
+id = "open-url"
+title = "Open Tunnel URL"
+hidden = true
+
+[[contributes.commands]]
+id = "retry"
+title = "Retry Tunnel"
+hidden = true
+
+[[contributes.commands]]
+id = "open-permissions"
+title = "Open Tunnel Permissions"
+hidden = true
+
+[[contributes.commands]]
+id = "install-cli"
+title = "Install Tunnel CLI"
+hidden = true
+
+[[contributes.menus]]
+menu = "tools"
+command = "forward-port"

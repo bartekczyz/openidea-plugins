@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "kind": "check",
+  "language": "rust",
+  "identity": "cargo-fallow-finding-id-v1",
+  "findings": []
+}
