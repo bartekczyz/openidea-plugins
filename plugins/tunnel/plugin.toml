@@ -13,14 +13,12 @@ wasm = "dist/plugin.wasm"
 activation = ["on-view:tunnels", "on-startup-finished"]
 
 [capabilities]
-required = ["project.read", "storage", "clipboard", "events"]
+required = ["project.read", "storage", "clipboard", "events", "net:localhost", "net:127.0.0.1"]
 optional = [
   "process:cloudflared",
   "process:devtunnel",
   "process:lsof",
   "process:tailscale",
-  "net:localhost",
-  "net:127.0.0.1",
   "fs.read:~/.cloudflared",
   "fs.read:~/.cloudflare-warp",
   "fs.read:~/cloudflare-warp",
@@ -33,12 +31,12 @@ optional = [
 "storage" = "Remembers each project's tunnels, the last port, provider and options you chose, and the Dev Tunnels tunnels it created so it can reuse or delete them."
 "clipboard" = "Copies a tunnel's public link when it's ready and from Copy Link."
 "events" = "Stops a project's tunnels when the project closes."
+"net:localhost" = "Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way."
+"net:127.0.0.1" = "Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way."
 "process:cloudflared" = "Runs cloudflared to open a quick tunnel to your local port."
 "process:devtunnel" = "Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link."
 "process:lsof" = "Lists the ports your own programs listen on, to suggest them when you forward a port."
 "process:tailscale" = "Runs tailscale serve or funnel to share a port with your tailnet or the internet."
-"net:localhost" = "Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way. Without it, type https://localhost:<port> for an https server."
-"net:127.0.0.1" = "Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way. Without it, type https://localhost:<port> for an https server."
 "fs.read:~/.cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/.cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."

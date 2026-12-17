@@ -143,7 +143,7 @@ impl TunnelPlugin {
         input: &str,
         provider_id: &str,
     ) -> Result<(), String> {
-        let target = origin::resolve(input, target::parse(input)?);
+        let target = target::parse(input)?;
         let id = ProviderId::parse(provider_id).ok_or_else(|| messages::UNKNOWN_PROVIDER.to_string())?;
         // A page message can't ask: Dev Tunnels uses the project's last choices.
         let new = picks::remembered(root, target, id)?;
