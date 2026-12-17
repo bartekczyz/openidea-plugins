@@ -21,6 +21,14 @@ pub(crate) fn not_found(program: &str) -> String {
 
 pub(crate) const PUBLIC_LINK_NOTE: &str = "Anyone with this link can open it.";
 
+pub(crate) const PRIVATE_LINK_NOTE: &str = "Only you can open it, after signing in to Dev Tunnels.";
+pub(crate) const TENANT_LINK_NOTE: &str = "People in your Microsoft Entra organization can open it, after signing in.";
+pub(crate) const DEVTUNNEL_PUBLIC_NOTE: &str =
+    "Anyone with this link can open it. Visitors see a Dev Tunnels warning page on their first visit.";
+#[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
+const LOCAL_ONLY: &str = "Dev Tunnels can share only a port on this computer (localhost).";
+pub(crate) const NOT_AVAILABLE: &str = "Dev Tunnels sharing is not available yet.";
+
 pub(crate) const NOT_RETRYABLE: &str = "Only a stopped or failed tunnel can be started again.";
 
 pub(crate) fn exited(program: &str, code: i32, last_line: Option<&str>) -> String {

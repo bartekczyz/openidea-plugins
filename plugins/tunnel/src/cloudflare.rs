@@ -2,11 +2,19 @@
 
 use crate::provider::{Provider, ProviderId, Stream};
 use crate::target::Target;
+use crate::tunnel::Visibility;
 use openidea_plugin::host::Command;
 
 pub struct Cloudflare;
 
 const HOST_SUFFIX: &str = ".trycloudflare.com";
+
+impl Cloudflare {
+    /// The `cloudflared` command that publishes `target`.
+    pub fn command(&self, target: &Target) -> Command {
+        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
+    }
+}
 
 /// Where `cloudflared` looks for its config.
 pub const CONFIG_DIRS: [&str; 5] =
@@ -34,12 +42,12 @@ impl Provider for Cloudflare {
         "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
     }
 
-    fn command(&self, target: &Target) -> Command {
-        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
-    }
-
     fn url_stream(&self) -> Stream {
         Stream::Stderr
+    }
+
+    fn visibilities(&self) -> &'static [Visibility] {
+        &[Visibility::Public]
     }
 
     fn parse_url(&self, line: &str) -> Option<String> {

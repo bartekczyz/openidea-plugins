@@ -1,0 +1,5 @@
+Hosting port: 8000
+Connect via browser: https://abcd1234.usw2.devtunnels.ms:8000, https://abcd1234-8000.usw2.devtunnels.ms
+Inspect network activity: https://abcd1234-8000-inspect.usw2.devtunnels.ms
+
+Ready to accept connections for tunnel: abcd1234.usw2

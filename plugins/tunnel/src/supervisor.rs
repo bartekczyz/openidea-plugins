@@ -1,5 +1,6 @@
 //! Runs tunnels: owns the children, turns their output into state changes.
 
+use crate::cloudflare::Cloudflare;
 use crate::messages;
 use crate::provider::{ProviderId, Stream, provider};
 use crate::target::Target;
@@ -67,7 +68,7 @@ impl Supervisor {
             return Err(Error::Invalid(messages::TOO_MANY.into()));
         }
         let provider = provider(provider_id);
-        let process = spawn(&provider.command(&target))?;
+        let process = spawn(&host_command(provider_id, &target)?)?;
         self.next_id += 1;
         let id = format!("t{}", self.next_id);
         self.prune(project);
@@ -106,7 +107,7 @@ impl Supervisor {
         if self.is_full() {
             return Err(Error::Invalid(messages::TOO_MANY.into()));
         }
-        let process = spawn(&provider(tunnel.provider).command(&tunnel.target))?;
+        let process = spawn(&host_command(tunnel.provider, &tunnel.target)?)?;
         if let Some(tunnel) = self.tunnels.iter_mut().find(|t| t.id == id) {
             tunnel.restart(now_ms);
         }
@@ -210,6 +211,14 @@ impl Supervisor {
             }
         }
         changes
+    }
+}
+
+/// The command that hosts `target`. Dev Tunnels needs setup steps first, so it has none yet.
+fn host_command(provider: ProviderId, target: &Target) -> Result<Command, Error> {
+    match provider {
+        ProviderId::Cloudflare => Ok(Cloudflare.command(target)),
+        ProviderId::DevTunnels => Err(Error::Invalid(messages::NOT_AVAILABLE.into())),
     }
 }
 

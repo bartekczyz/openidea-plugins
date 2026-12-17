@@ -1,6 +1,8 @@
 //! Tunnel: shares a local port with a public link through a tunnel CLI.
 
 mod cloudflare;
+#[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
+mod devtunnel;
 mod failure;
 mod host_child;
 pub mod messages;

@@ -9,6 +9,34 @@ pub const URL_TIMEOUT_MS: u64 = 30_000;
 /// How many output lines a tunnel keeps.
 pub const OUTPUT_LINES: usize = 200;
 
+/// Who may open a tunnel's URL. Cloudflare quick tunnels are always `Public`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Private,
+    Tenant,
+    Public,
+}
+
+#[allow(dead_code)] // wired in by the Dev Tunnels plugin commit
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Tenant => "tenant",
+            Self::Public => "public",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "private" => Some(Self::Private),
+            "tenant" => Some(Self::Tenant),
+            "public" => Some(Self::Public),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Starting,
@@ -150,6 +178,15 @@ fn shorten(line: &str) -> String {
 mod tests {
     use super::*;
     use crate::target::parse;
+
+    #[test]
+    fn visibility_round_trip() {
+        for v in [Visibility::Private, Visibility::Tenant, Visibility::Public] {
+            assert_eq!(Visibility::parse(v.as_str()), Some(v));
+        }
+        assert_eq!(Visibility::parse("Public"), None);
+        assert_eq!(Visibility::parse(""), None);
+    }
 
     fn tunnel(status: Status) -> Tunnel {
         Tunnel {

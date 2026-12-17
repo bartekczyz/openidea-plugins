@@ -1,0 +1,13 @@
+Welcome to Dev Tunnels CLI
+{
+  "tunnel": {
+    "tunnelId": "abcd1234.euw",
+    "clusterId": "euw",
+    "description": "",
+    "tags": [],
+    "ports": [],
+    "accessControl": {
+      "entries": []
+    }
+  }
+}

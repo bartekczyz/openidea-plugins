@@ -49,7 +49,7 @@ impl ProviderState {
         Self {
             id: provider.id().as_str(),
             name: provider.name(),
-            note: provider.visibility_note(),
+            note: provider.visibility_note(provider.visibilities()[0]),
             available: failure.is_none(),
             reason: failure.map(|f| f.message.clone()),
             fixes: failure.map(|f| f.fixes.iter().map(|fix| fix_name(*fix)).collect()).unwrap_or_default(),

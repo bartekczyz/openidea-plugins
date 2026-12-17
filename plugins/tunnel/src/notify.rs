@@ -3,7 +3,7 @@
 use crate::failure::Fix;
 use crate::messages;
 use crate::provider::Provider;
-use crate::tunnel::Tunnel;
+use crate::tunnel::{Tunnel, Visibility};
 use openidea_plugin::{NotificationAction, NotificationLevel};
 
 /// The host shows at most this many buttons.
@@ -23,7 +23,7 @@ pub(crate) fn live(tunnel: &Tunnel, url: &str, provider: &dyn Provider, copied: 
     Message {
         level: NotificationLevel::Info,
         title: messages::shared(&tunnel.target.label()),
-        body: messages::live_body(url, provider.visibility_note(), copied),
+        body: messages::live_body(url, provider.visibility_note(Visibility::Public), copied),
         actions: vec![
             NotificationAction::new(messages::COPY_LINK, "copy-url").argument(id),
             NotificationAction::new(messages::OPEN_IN_BROWSER, "open-url").argument(id),
