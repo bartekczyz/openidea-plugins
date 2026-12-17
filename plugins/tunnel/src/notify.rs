@@ -31,6 +31,18 @@ pub(crate) fn live(tunnel: &Tunnel, url: &str, provider: &dyn Provider, copied: 
     }
 }
 
+/// A tunnel whose local server turned out to speak https, restarting over https. Its link
+/// stays only when the provider keeps this tunnel's URL.
+pub(crate) fn tls_origin(tunnel: &Tunnel, provider: &dyn Provider) -> Message {
+    let link_changes = !(provider.keeps_url() && tunnel.keep_url);
+    Message {
+        level: NotificationLevel::Info,
+        title: messages::uses_https(&tunnel.target.label()),
+        body: messages::restarting_over_https(link_changes).into(),
+        actions: Vec::new(),
+    }
+}
+
 /// A share that failed. `retry` is the id of the tunnel to start again, when there is one.
 pub(crate) fn failed(label: &str, body: &str, retry: Option<&str>, fixes: &[Fix], provider: &dyn Provider) -> Message {
     let retry_button = retry.map(|id| NotificationAction::new(messages::RETRY, "retry").argument(id));
@@ -242,6 +254,18 @@ mod tests {
         assert_eq!(m.title, "cloudflared config may override this tunnel");
         assert_eq!(m.body, "~/.cloudflared/config.yml has ingress rules, which override --url: visitors may get 404s.");
         assert!(m.actions.is_empty());
+    }
+
+    #[test]
+    fn tls_origin_message_says_whether_the_link_changes() {
+        let m = tls_origin(&tunnel(), cloudflare());
+        assert_eq!((m.level, m.title.as_str()), (NotificationLevel::Info, "localhost:5173 uses https"));
+        assert_eq!(m.body, "Restarting the tunnel over https. Its link changes.");
+        assert!(m.actions.is_empty());
+        let kept = Tunnel { provider: ProviderId::DevTunnels, keep_url: true, ..tunnel() };
+        assert_eq!(tls_origin(&kept, provider(ProviderId::DevTunnels)).body, "Restarting the tunnel over https.");
+        let not_kept = Tunnel { provider: ProviderId::DevTunnels, ..tunnel() };
+        assert!(tls_origin(&not_kept, provider(ProviderId::DevTunnels)).body.ends_with("Its link changes."));
     }
 
     #[test]

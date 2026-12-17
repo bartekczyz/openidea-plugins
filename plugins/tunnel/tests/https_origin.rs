@@ -134,4 +134,9 @@ fn retyping_the_port_of_an_https_tunnel_keeps_it_https() {
     assert_eq!(update(&mut ide, "4000")["notice"], SETTINGS_CHANGED);
     assert_eq!(probes(&ide), ["HEAD https://localhost:5173/", "HEAD https://localhost:4000/"]);
     assert_eq!(ide.last_state()["tunnels"][0]["target"], "localhost:4000");
+    // It became https: typing that scheme changes nothing, typing http does.
+    let result = update(&mut ide, "https://localhost:4000");
+    assert_eq!((&result["error"], &result["notice"]), (&Value::Null, &Value::Null));
+    assert_eq!(update(&mut ide, "http://localhost:4000")["notice"], SETTINGS_CHANGED);
+    assert_eq!(probes(&ide).len(), 2);
 }

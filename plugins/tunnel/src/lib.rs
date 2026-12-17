@@ -606,7 +606,7 @@ impl TunnelPlugin {
     }
 
     fn announce(&mut self, change: &Change) {
-        let (Change::Live { id } | Change::Failed { id } | Change::Created { id }) = change;
+        let (Change::Live { id } | Change::Failed { id } | Change::Created { id } | Change::TlsOrigin { id }) = change;
         let Some(tunnel) = self.supervisor.tunnel(id) else { return };
         let project = open_project(&tunnel.project);
         match change {
@@ -623,7 +623,21 @@ impl TunnelPlugin {
                 self.announce_failed(project.as_ref(), id);
             }
             Change::Created { .. } => store::save(tunnel, devtunnel::created_visibility(tunnel.visibility), false),
+            Change::TlsOrigin { .. } => {
+                if let Some(project) = &project {
+                    self.restart_over_https(project, id);
+                }
+            }
         }
+    }
+
+    /// Tells the user a tunnel's local server speaks https and restarts the tunnel, whose
+    /// target the supervisor already switched to https, in place.
+    fn restart_over_https(&mut self, project: &Project, id: &str) {
+        let Some(tunnel) = self.supervisor.tunnel(id) else { return };
+        let root = tunnel.project.clone();
+        send(project, &notify::tls_origin(tunnel, provider(tunnel.provider)));
+        self.restart_tunnel(project, &root, id);
     }
 
     fn announce_live(&self, project: &Project, id: &str) {
@@ -989,6 +1003,67 @@ mod tests {
         let add = r#"{"op":"add","target":"5173","provider":"cloudflare"}"#;
         plugin.handle(VIEW, ViewEvent::Message(add.into()), &host.invocation()).unwrap();
         assert_eq!(cloudflared_args(&plugin), HTTPS_ARGS);
+    }
+
+    const TLS_ORIGIN: &str = include_str!("../tests/fixtures/cloudflared-tls-origin.stderr");
+    const URL_LINE: &str = "2026-12-17T10:00:01Z INF |  https://quiet-river-1234.trycloudflare.com  |\n";
+
+    /// A cloudflared that prints `stderr` on the first poll and keeps running until killed.
+    struct Cloudflared(Option<String>, std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl TunnelProcess for Cloudflared {
+        fn poll(&mut self) -> Result<Chunk, Error> {
+            Ok(Chunk { stderr: self.0.take().unwrap_or_default(), ..Chunk::default() })
+        }
+
+        fn kill(&mut self) {
+            self.1.set(true);
+        }
+    }
+
+    /// Starts a Cloudflare tunnel of `target` whose cloudflared prints `stderr`, then polls it
+    /// once; whether that cloudflared was killed.
+    fn poll_cloudflared(plugin: &mut TunnelPlugin, target: &str, stderr: &str) -> bool {
+        let target = target::parse(target).unwrap();
+        let launch = Cloudflare.launch(&target);
+        let new = NewTunnel { provider: ProviderId::Cloudflare, ..new_tunnel("5173", Visibility::Public) };
+        let new = NewTunnel { target, ..new };
+        let killed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let process = Cloudflared(Some(stderr.into()), killed.clone());
+        let id = plugin.supervisor.start(new, launch, 0, |_| Ok(Box::new(process))).unwrap();
+        assert!(plugin.poll_tunnel(&id));
+        killed.get()
+    }
+
+    /// The titles of the notices sent, oldest first.
+    fn titles(host: &MockHost) -> Vec<String> {
+        host.project_notifications().into_iter().map(|(_, n)| n.notification.title).collect()
+    }
+
+    #[test]
+    fn a_tls_origin_restarts_cloudflared_over_https_once() {
+        let (host, mut plugin) = https_server();
+        assert!(poll_cloudflared(&mut plugin, "5173", &format!("{URL_LINE}{TLS_ORIGIN}")));
+        // Killed and started again in place over https, once for both lines.
+        assert_eq!(cloudflared_args(&plugin), HTTPS_ARGS);
+        let tunnel = plugin.supervisor.tunnel("t1").unwrap();
+        assert_eq!((tunnel.status, tunnel.url.as_deref()), (crate::tunnel::Status::Starting, None));
+        assert_eq!(titles(&host), ["localhost:5173 is shared", "localhost:5173 uses https"]);
+        let (_, notice) = host.project_notifications().pop().unwrap();
+        assert_eq!(notice.notification.body, "Restarting the tunnel over https. Its link changes.");
+
+        // The new cloudflared runs on the host and is polled as before.
+        assert!(plugin.poll_tunnel("t1"));
+        assert_eq!(plugin.supervisor.tunnel("t1").unwrap().output.last().unwrap(), "started: cloudflared");
+        assert_eq!(titles(&host).len(), 2);
+    }
+
+    #[test]
+    fn an_https_tunnel_ignores_a_tls_origin_line() {
+        let (host, mut plugin) = https_server();
+        assert!(!poll_cloudflared(&mut plugin, "https://localhost:5173", TLS_ORIGIN));
+        assert_eq!(cloudflared_args(&plugin), HTTPS_ARGS);
+        assert!(titles(&host).iter().all(|t| !t.ends_with("uses https")), "{:?}", titles(&host));
     }
 
     #[test]

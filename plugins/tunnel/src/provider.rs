@@ -75,6 +75,10 @@ pub trait Provider {
     fn output_failure(&self, _line: &str, _v: Visibility) -> Option<String> {
         None
     }
+    /// Whether an output line says the origin, reached over plain HTTP, answered with TLS.
+    fn tls_origin(&self, _line: &str) -> bool {
+        false
+    }
 }
 
 /// One program a tunnel runs: setup runs to exit 0, host runs until stopped.
