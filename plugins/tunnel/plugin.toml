@@ -19,6 +19,8 @@ optional = [
   "process:devtunnel",
   "process:lsof",
   "process:tailscale",
+  "net:localhost",
+  "net:127.0.0.1",
   "fs.read:~/.cloudflared",
   "fs.read:~/.cloudflare-warp",
   "fs.read:~/cloudflare-warp",
@@ -35,6 +37,8 @@ optional = [
 "process:devtunnel" = "Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link."
 "process:lsof" = "Lists the ports your own programs listen on, to suggest them when you forward a port."
 "process:tailscale" = "Runs tailscale serve or funnel to share a port with your tailnet or the internet."
+"net:localhost" = "Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way. Without it, type https://localhost:<port> for an https server."
+"net:127.0.0.1" = "Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way. Without it, type https://localhost:<port> for an https server."
 "fs.read:~/.cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/.cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."

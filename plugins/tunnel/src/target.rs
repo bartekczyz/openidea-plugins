@@ -54,6 +54,12 @@ pub fn parse(input: &str) -> Result<Target, String> {
     parse_target(input.trim()).ok_or_else(|| INVALID_TARGET.to_string())
 }
 
+/// Whether `input` names its scheme (`http://` or `https://`, lowercase as `parse` takes it).
+pub(crate) fn names_scheme(input: &str) -> bool {
+    let input = input.trim_start();
+    input.starts_with("http://") || input.starts_with("https://")
+}
+
 fn parse_target(input: &str) -> Option<Target> {
     let input = input.strip_suffix('/').unwrap_or(input);
     if let Some(rest) = input.strip_prefix("http://") {
@@ -183,6 +189,16 @@ mod tests {
             "x_y:1",
         ] {
             assert_eq!(parse(bad), Err(INVALID_TARGET.into()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_scheme_only_for_a_url() {
+        for named in ["http://localhost:3000", "https://localhost:5173", "  https://x:1/ "] {
+            assert!(names_scheme(named), "{named:?}");
+        }
+        for bare in ["5173", "localhost:5173", "[::1]:8080", "HTTPS://localhost:1", "ftp://x:1", "", "http:/x:1"] {
+            assert!(!names_scheme(bare), "{bare:?}");
         }
     }
 

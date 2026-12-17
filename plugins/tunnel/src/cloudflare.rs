@@ -1,7 +1,7 @@
 //! Cloudflare quick tunnels through `cloudflared`.
 
 use crate::provider::{HostOnly, Launch, Provider, ProviderId, Stream};
-use crate::target::Target;
+use crate::target::{Scheme, Target};
 use crate::tunnel::Visibility;
 use openidea_plugin::host::Command;
 
@@ -10,9 +10,16 @@ pub struct Cloudflare;
 const HOST_SUFFIX: &str = ".trycloudflare.com";
 
 impl Cloudflare {
-    /// The `cloudflared` command that publishes `target`.
+    /// The `cloudflared` command that publishes `target`. A local https server has a
+    /// self-signed or mkcert certificate, so its certificate is not checked.
     pub fn command(&self, target: &Target) -> Command {
-        Command::new(self.program()).args(["tunnel", "--no-autoupdate", "--url", &target.origin()])
+        let command = Command::new(self.program()).args(["tunnel", "--no-autoupdate"]);
+        let command = if target.scheme == Scheme::Https && target.is_local() {
+            command.args(["--no-tls-verify"])
+        } else {
+            command
+        };
+        command.args(["--url", &target.origin()])
     }
 
     /// Publishing `target` needs no setup.
@@ -101,9 +108,21 @@ mod tests {
     }
 
     #[test]
-    fn command_line_for_https_target() {
+    fn command_line_for_a_remote_https_target() {
         let c = Cloudflare.command(&parse("https://host:8443").unwrap());
-        assert_eq!(c.args[3], "https://host:8443");
+        assert_eq!(c.args, ["tunnel", "--no-autoupdate", "--url", "https://host:8443"]);
+    }
+
+    #[test]
+    fn a_local_https_target_skips_certificate_checks() {
+        for (target, origin) in
+            [("https://localhost:5173", "https://localhost:5173"), ("https://[::1]:8443/", "https://[::1]:8443")]
+        {
+            let c = Cloudflare.command(&parse(target).unwrap());
+            assert_eq!(c.args, ["tunnel", "--no-autoupdate", "--no-tls-verify", "--url", origin]);
+        }
+        let http = Cloudflare.command(&parse("http://127.0.0.1:3000").unwrap());
+        assert_eq!(http.args, ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:3000"]);
     }
 
     #[test]

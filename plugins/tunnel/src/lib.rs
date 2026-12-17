@@ -9,6 +9,7 @@ mod host_child;
 mod login;
 pub mod messages;
 mod notify;
+mod origin;
 mod picks;
 mod ports;
 mod protocol;
@@ -177,7 +178,7 @@ impl TunnelPlugin {
         let (project, root) = window_project(ctx)?;
         self.detect(&project, &root);
         let input = self.choose_target(&root)?;
-        let target = target::parse(&input).map_err(Error::Invalid)?;
+        let target = origin::resolve(&input, target::parse(&input).map_err(Error::Invalid)?);
         let new = picks::new_tunnel(&root, target)?;
         let (label, id) = (new.target.label(), new.provider);
         match self.begin(ctx, &project, new) {
@@ -955,5 +956,48 @@ mod tests {
             failed.actions[0],
             NotificationAction::new("Install tailscale", "install-cli").argument("tailscale")
         );
+    }
+
+    /// A mock IDE that may run cloudflared and probe localhost, whose local server speaks https.
+    fn https_server() -> (MockHost, TunnelPlugin) {
+        let caps = ["project.read", "storage", "clipboard", "events", "process:cloudflared", "net:localhost"];
+        let host = MockHost::install().with_capabilities(&caps);
+        host.on_fetch(|_| Err(Error::Failed("received fatal alert: HandshakeFailure".into())));
+        (host, TunnelPlugin::with_clock(|| 0))
+    }
+
+    /// The cloudflared command tunnel `t1` runs.
+    fn cloudflared_args(plugin: &TunnelPlugin) -> Vec<String> {
+        Cloudflare.command(&plugin.supervisor.tunnel("t1").unwrap().target).args
+    }
+
+    const HTTPS_ARGS: [&str; 5] = ["tunnel", "--no-autoupdate", "--no-tls-verify", "--url", "https://localhost:5173"];
+
+    #[test]
+    fn forwarding_a_port_of_an_https_server_runs_cloudflared_over_https() {
+        let (host, mut plugin) = https_server();
+        host.answer_next_prompt(Some(&["5173"]));
+        host.answer_next_prompt(Some(&["cloudflare"]));
+        assert_eq!(plugin.run_command("forward-port", &host.invocation(), None), Ok(None));
+        assert_eq!(cloudflared_args(&plugin), HTTPS_ARGS);
+    }
+
+    #[test]
+    fn the_forward_form_runs_cloudflared_over_https_too() {
+        use openidea_plugin::views::{ViewEvent, Views};
+        let (host, mut plugin) = https_server();
+        let add = r#"{"op":"add","target":"5173","provider":"cloudflare"}"#;
+        plugin.handle(VIEW, ViewEvent::Message(add.into()), &host.invocation()).unwrap();
+        assert_eq!(cloudflared_args(&plugin), HTTPS_ARGS);
+    }
+
+    #[test]
+    fn a_plain_http_server_keeps_cloudflared_over_http() {
+        let (host, mut plugin) = https_server();
+        host.on_fetch(|_| Err(Error::Failed("tcp connect error: Connection refused (os error 61)".into())));
+        host.answer_next_prompt(Some(&["5173"]));
+        host.answer_next_prompt(Some(&["cloudflare"]));
+        plugin.run_command("forward-port", &host.invocation(), None).unwrap();
+        assert_eq!(cloudflared_args(&plugin), ["tunnel", "--no-autoupdate", "--url", "http://localhost:5173"]);
     }
 }

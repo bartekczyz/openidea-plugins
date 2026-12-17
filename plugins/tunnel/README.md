@@ -16,6 +16,8 @@ Usage
 6. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
 7. Each project's tunnels are remembered (name, target, provider and options, not their links or output): after an IDE restart they are back in the Tunnels window, stopped. A tunnel with **Start when the project opens** starts by itself for the projects open when the IDE starts, and for a project opened later on its first use (a command or the Tunnels window). Removing a tunnel forgets it.
 
+HTTPS dev servers (self-signed or mkcert) work too: a local port typed without a scheme or picked from the suggestions is checked for https first, or type `https://localhost:<port>`.
+
 Anyone with a tunnel's link can open it. A cloudflared `config.yml` with `ingress:` rules overrides `--url` (visitors get 404s), so the plugin warns when it finds one.
 
 Dev Tunnels
@@ -84,9 +86,10 @@ Permissions
 | `process:devtunnel` (optional, high risk) | Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link. |
 | `process:tailscale` (optional, high risk) | Runs tailscale serve or funnel to share a port with your tailnet or the internet. |
 | `process:lsof` (optional) | Lists the ports your own programs listen on, to suggest them when you forward a port. |
+| `net:localhost`, `net:127.0.0.1` (optional) | Checks whether the local server on a port you share uses https, so the tunnel connects to it the right way. |
 | `fs.read:` cloudflared config folders (optional) | Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves. |
 
-Without the optional permissions the plugin still works where it can: a refused `process:cloudflared`, `process:devtunnel` or `process:tailscale` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, and skipping the config folders only disables the ingress warning.
+Without the optional permissions the plugin still works where it can: a refused `process:cloudflared`, `process:devtunnel` or `process:tailscale` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, skipping `net:localhost` and `net:127.0.0.1` means an https server must be typed as `https://localhost:<port>`, and skipping the config folders only disables the ingress warning.
 
 Development
 -----------

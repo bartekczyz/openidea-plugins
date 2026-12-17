@@ -8,7 +8,9 @@ use crate::picks::{self, last_provider_key};
 use crate::protocol::{self, FixKind, ProviderState, Request};
 use crate::provider::{ProviderId, provider};
 use crate::tunnel::Tunnel;
-use crate::{TunnelPlugin, last_target_key, messages, open_install_page, target, window, window_project, window_root};
+use crate::{
+    TunnelPlugin, last_target_key, messages, open_install_page, origin, target, window, window_project, window_root,
+};
 use openidea_plugin::host;
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Project};
@@ -103,7 +105,8 @@ impl TunnelPlugin {
     fn update(&mut self, ctx: &Invocation, id: &str, edit: &Edit) -> Result<(), Error> {
         let (project, root) = window_project(ctx)?;
         self.tunnel_in(ctx, id)?;
-        let edited = self.supervisor.edit(id, edit);
+        let edit = self.resolved_edit(id, edit);
+        let edited = self.supervisor.edit(id, &edit);
         // Only a keep-URL the user set changes the stored tunnel: a provider switch that
         // drops it (Cloudflare can't keep URLs) leaves a kept Dev Tunnels tunnel alone.
         if edited.is_ok() && edit.keep_url.is_some() {
@@ -120,6 +123,17 @@ impl TunnelPlugin {
         host::post_view_message(VIEW, &protocol::update_result_json(&root, id, error.as_deref(), notice))
     }
 
+    /// `edit` with its target rewritten to the origin it means for tunnel `id` (see
+    /// `origin::resolve_edit`); an edit without a valid target as it is.
+    fn resolved_edit(&self, id: &str, edit: &Edit) -> Edit {
+        let current = self.supervisor.tunnel(id).map(|t| &t.target);
+        let resolved = edit.target.as_deref().zip(current).and_then(|(text, t)| origin::resolve_edit(text, t));
+        match resolved {
+            Some(target) => Edit { target: Some(target.origin()), ..edit.clone() },
+            None => edit.clone(),
+        }
+    }
+
     /// Why nothing started, as the page shows it.
     fn add_tunnel(
         &mut self,
@@ -129,7 +143,7 @@ impl TunnelPlugin {
         input: &str,
         provider_id: &str,
     ) -> Result<(), String> {
-        let target = target::parse(input)?;
+        let target = origin::resolve(input, target::parse(input)?);
         let id = ProviderId::parse(provider_id).ok_or_else(|| messages::UNKNOWN_PROVIDER.to_string())?;
         // A page message can't ask: Dev Tunnels uses the project's last choices.
         let new = picks::remembered(root, target, id)?;
