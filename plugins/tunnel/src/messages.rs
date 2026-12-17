@@ -107,6 +107,16 @@ pub(crate) fn port_in_use(port: u16) -> String {
     )
 }
 
+pub(crate) fn still_served(port: u16) -> String {
+    format!("Tailscale still serves port {port}")
+}
+
+/// How to turn off a serve config a stopped tunnel left behind.
+pub(crate) fn turn_off_serve(port: u16, funnel: bool) -> String {
+    let verb = if funnel { "funnel" } else { "serve" };
+    format!("Turn it off with `tailscale {verb} --https={port} off`")
+}
+
 pub(crate) fn no_free_port(v: Visibility) -> String {
     match v {
         Visibility::Public => {

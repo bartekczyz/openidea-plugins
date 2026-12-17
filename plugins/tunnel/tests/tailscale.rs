@@ -5,7 +5,7 @@
 mod common;
 
 use common::Ide;
-use openidea_plugin::{Error, NotificationAction};
+use openidea_plugin::{Error, NotificationAction, NotificationLevel, ProcessOutput};
 use serde_json::{Value, json};
 use tunnel::messages::{NO_ADMIN_LINK, NO_TUNNEL};
 
@@ -165,4 +165,81 @@ fn a_refused_tailscale_in_the_window_has_its_fix() {
     assert!(error.starts_with("tailscale is not allowed"), "{error}");
     let provider = &ide.last_state()["providers"][2];
     assert_eq!((provider["available"].clone(), provider["fixes"].clone()), (json!(false), json!(["permissions"])));
+}
+
+const VERIFY: &str = "tailscale:verify";
+// Reconstructed from the tailscale source, not recorded: 8443 in the background, 443 in a
+// foreground Funnel session.
+const SERVE_STATUS: &str = include_str!("fixtures/tailscale-serve-status.json");
+
+/// `tailscale serve status --json` prints `stdout` and exits with `status`.
+fn serve_status(ide: &Ide, status: i32, stdout: &'static str) {
+    ide.host.on_process("tailscale", move |_, _| {
+        Ok(ProcessOutput { status: Some(status), stdout: stdout.into(), stderr: String::new() })
+    });
+}
+
+fn warnings(ide: &Ide) -> Vec<(String, String)> {
+    ide.notifications()
+        .into_iter()
+        .filter(|n| n.notification.level == NotificationLevel::Warning)
+        .map(|n| (n.notification.title, n.notification.body))
+        .collect()
+}
+
+#[test]
+fn a_serve_config_left_after_stop_is_reported() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "public", "new"]).unwrap();
+    assert!(!ide.host.timers().contains_key(VERIFY), "checked only after a stop");
+    ide.run("stop", Some("t1")).unwrap();
+    serve_status(&ide, 0, SERVE_STATUS);
+    ide.fire(VERIFY);
+
+    let runs = ide.host.process_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        (runs[0].program.as_str(), runs[0].args.as_slice()),
+        ("tailscale", &["serve", "status", "--json"].map(String::from)[..])
+    );
+    assert_eq!(runs[0].cwd.as_deref(), Some(ide.ctx().project().unwrap().root().unwrap().as_str()));
+    let funnel_off = "Turn it off with `tailscale funnel --https=443 off`";
+    assert_eq!(warnings(&ide), [("Tailscale still serves port 443".to_string(), funnel_off.to_string())]);
+}
+
+#[test]
+fn a_removed_serve_config_is_not_reported() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "tailnet", "new"]).unwrap();
+    ide.run("stop-all", None).unwrap();
+    serve_status(&ide, 0, "{}\n");
+    ide.fire(VERIFY);
+    assert_eq!(ide.host.process_runs().len(), 1);
+    assert!(warnings(&ide).is_empty());
+}
+
+#[test]
+fn a_failed_status_says_nothing() {
+    let mut ide = ide();
+    for (id, status, stdout) in [("t1", 1, SERVE_STATUS), ("t2", 0, "No serve config\n")] {
+        ide.forward_with(&["5173", "tailscale", "tailnet", "new"]).unwrap();
+        ide.send(&format!(r#"{{"op":"remove","id":"{id}"}}"#)).unwrap();
+        serve_status(&ide, status, stdout);
+        ide.fire(VERIFY);
+    }
+    assert_eq!(ide.host.process_runs().len(), 2);
+    assert!(warnings(&ide).is_empty());
+    assert!(!ide.host.timers().contains_key(VERIFY), "the recorded ports are cleared");
+}
+
+#[test]
+fn a_port_a_new_tunnel_serves_is_not_reported() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "public", "new"]).unwrap();
+    ide.run("stop", Some("t1")).unwrap();
+    // The next tunnel takes 443 again before the check.
+    ide.forward_with(&["3001", "tailscale", "public", "new"]).unwrap();
+    serve_status(&ide, 0, SERVE_STATUS);
+    ide.fire(VERIFY);
+    assert!(warnings(&ide).is_empty());
 }

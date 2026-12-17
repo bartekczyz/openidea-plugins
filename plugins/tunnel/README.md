@@ -36,7 +36,7 @@ Visitors of a Dev Tunnels link see an anti-phishing page on their first visit. M
 Tailscale
 ---------
 
-Tailscale shares a target through this machine's Tailscale node with `tailscale serve` (tailnet) or `tailscale funnel` (internet), always in the foreground: the plugin never uses `--bg`, so stopping the tunnel (or closing the project) removes the share. Tailscale must be running and signed in. After the provider, pick:
+Tailscale shares a target through this machine's Tailscale node with `tailscale serve` (tailnet) or `tailscale funnel` (internet), always in the foreground: the plugin never uses `--bg`, so stopping the tunnel (or closing the project) removes the share. Two seconds after a tunnel stops, the plugin checks `tailscale serve status --json` and warns when Tailscale still serves its port, with the command that turns it off. Tailscale must be running and signed in. After the provider, pick:
 
 - **Who can open the link**: **Tailnet** (people and devices in your tailnet) or **Public** (anyone with the link, through Funnel).
 - **Tunnel URL**: **New URL each time** (any free HTTPS port) or **Keep the same URL** (the same HTTPS port the next time you share the same target from this project, also after an IDE restart, when it is free).

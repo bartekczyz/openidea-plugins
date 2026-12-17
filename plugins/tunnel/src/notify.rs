@@ -85,6 +85,16 @@ pub(crate) fn config_warning(path: &str) -> Message {
     }
 }
 
+/// A stopped Tailscale tunnel whose serve config on `port` is still there.
+pub(crate) fn still_served(port: u16, funnel: bool) -> Message {
+    Message {
+        level: NotificationLevel::Warning,
+        title: messages::still_served(port),
+        body: messages::turn_off_serve(port, funnel),
+        actions: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +242,15 @@ mod tests {
         assert_eq!(m.title, "cloudflared config may override this tunnel");
         assert_eq!(m.body, "~/.cloudflared/config.yml has ingress rules, which override --url: visitors may get 404s.");
         assert!(m.actions.is_empty());
+    }
+
+    #[test]
+    fn still_served_message() {
+        let m = still_served(8443, false);
+        assert_eq!(m.level, NotificationLevel::Warning);
+        assert_eq!(m.title, "Tailscale still serves port 8443");
+        assert_eq!(m.body, "Turn it off with `tailscale serve --https=8443 off`");
+        assert!(m.actions.is_empty());
+        assert_eq!(still_served(443, true).body, "Turn it off with `tailscale funnel --https=443 off`");
     }
 }

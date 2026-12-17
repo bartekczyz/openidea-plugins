@@ -13,6 +13,7 @@ mod picks;
 mod ports;
 mod protocol;
 mod provider;
+mod serve_check;
 mod store;
 mod supervisor;
 mod tailscale;
@@ -31,6 +32,7 @@ use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
 use crate::ports::{ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, parse_lsof, port_items, suggestions};
 use crate::provider::{Launch, ProviderId, provider};
+use crate::serve_check::{Ended, VERIFY_DELAY_MS, VERIFY_TIMER};
 use crate::supervisor::{Change, NewTunnel, Supervisor, TunnelProcess};
 use crate::target::Target;
 use crate::timer::{is_poll_timer, poll_timer_id, root_hash, timer_tunnel};
@@ -59,6 +61,8 @@ pub struct TunnelPlugin {
     detected: HashMap<String, Vec<ListeningPort>>,
     /// HTTPS ports another Tailscale serve config holds, learned from failed tunnels.
     busy_ports: HashSet<u16>,
+    /// Stopped Tailscale tunnels whose serve config is checked on `tailscale:verify`.
+    serve_checks: serve_check::Pending,
     clock: fn() -> u64,
 }
 
@@ -136,6 +140,7 @@ impl TunnelPlugin {
             signing_in: None,
             detected: HashMap::new(),
             busy_ports: HashSet::new(),
+            serve_checks: serve_check::Pending::default(),
             clock,
         }
     }
@@ -345,11 +350,45 @@ impl TunnelPlugin {
         }
     }
 
+    /// Cleans up after a tunnel that no longer runs: deletes its Dev Tunnels tunnel when it is
+    /// not kept and checks that its Tailscale serve config is gone.
+    fn tunnel_ended(&mut self, id: &str, project: Option<&Project>) {
+        self.delete_remote(id, project);
+        self.check_serve_later(id);
+    }
+
+    /// Records a stopped Tailscale tunnel's HTTPS port for the `tailscale:verify` check. A port
+    /// it failed on because another config holds it was never its own.
+    fn check_serve_later(&mut self, id: &str) {
+        let Some(t) = self.supervisor.tunnel(id).filter(|t| t.provider == ProviderId::Tailscale) else { return };
+        let Some(port) = t.https_port.filter(|p| !failure::busy_ports(t).contains(p)) else { return };
+        let ended = Ended { root: t.project.clone(), port, funnel: t.visibility == Visibility::Public };
+        if host::schedule(VERIFY_TIMER, VERIFY_DELAY_MS).is_ok() {
+            self.serve_checks.add(ended);
+        }
+    }
+
+    /// Warns about each stopped Tailscale tunnel whose serve config outlived it, in its project
+    /// when still open. When `tailscale serve status` fails, nothing is said.
+    fn verify_serve(&mut self, ctx: &Invocation) {
+        let ended: Vec<Ended> =
+            self.serve_checks.take().into_iter().filter(|e| project_for(&e.root, ctx).is_some()).collect();
+        let Some(project) = ended.first().and_then(|e| project_for(&e.root, ctx)) else { return };
+        let Ok(out) = host::run_command(&serve_check::status_command(), Some(&project), None) else { return };
+        let Some(served) = serve_check::served_ports(&out.stdout).filter(|_| out.status == Some(0)) else { return };
+        let in_use = self.supervisor.tailscale_ports_in_use();
+        for e in serve_check::leftovers(ended, &served, &in_use) {
+            if let Some(project) = project_for(&e.root, ctx) {
+                send(&project, &notify::still_served(e.port, e.funnel));
+            }
+        }
+    }
+
     /// Stops a tunnel and deletes its Dev Tunnels tunnel when it is not kept. Whether it ran.
     fn stop_one(&mut self, id: &str, project: Option<&Project>) -> bool {
         let stopped = self.supervisor.stop(id);
         if stopped {
-            self.delete_remote(id, project);
+            self.tunnel_ended(id, project);
         }
         stopped
     }
@@ -364,7 +403,7 @@ impl TunnelPlugin {
     fn stop_project(&mut self, root: &str, project: Option<&Project>) -> usize {
         let stopped = self.supervisor.stop_project(root);
         for id in &stopped {
-            self.delete_remote(id, project);
+            self.tunnel_ended(id, project);
             self.forget_timer(root, id);
         }
         stopped.len()
@@ -459,7 +498,7 @@ impl TunnelPlugin {
     /// so the state posted here only updates a page still on this project.
     fn on_project_closed(&mut self, root: &str) {
         for id in self.supervisor.stop_project(root) {
-            self.delete_remote(&id, None);
+            self.tunnel_ended(&id, None);
         }
         self.detected.remove(root);
         self.post_state(root, false);
@@ -479,7 +518,7 @@ impl TunnelPlugin {
             Change::Failed { .. } => {
                 self.busy_ports.extend(failure::busy_ports(tunnel));
                 // Before `announce_failed` forgets a kept tunnel that is gone: deleting it is moot.
-                self.delete_remote(id, project.as_ref());
+                self.tunnel_ended(id, project.as_ref());
                 self.announce_failed(project.as_ref(), id);
             }
             Change::Created { .. } => store::save(tunnel, devtunnel::created_visibility(tunnel.visibility), false),
@@ -544,6 +583,7 @@ impl Plugin for TunnelPlugin {
                     self.refresh(ctx);
                 }
                 Event::Timer(id) if id == DELETE_TIMER => self.poll_deletions(),
+                Event::Timer(id) if id == VERIFY_TIMER => self.verify_serve(ctx),
                 Event::ProjectClosed(root) => self.on_project_closed(root),
                 _ => {}
             }
@@ -652,6 +692,15 @@ mod tests {
         assert_eq!(plugin.supervisor.tunnel(&id).unwrap().https_port, Some(8443));
         // A new tunnel skips it too.
         assert_eq!(command_of(&plugin, "3000", Visibility::Public).1, Some(10000));
+    }
+
+    #[test]
+    fn a_failed_tunnel_is_checked_unless_another_config_held_its_port() {
+        let (host, mut plugin) = ide();
+        start_failing(&mut plugin, &host, Visibility::Tailnet, ("", BUSY));
+        assert!(!host.timers().contains_key(VERIFY_TIMER));
+        start_failing(&mut plugin, &host, Visibility::Tailnet, ("", "Tailscale is stopped.\n"));
+        assert!(host.timers().contains_key(VERIFY_TIMER));
     }
 
     #[test]
