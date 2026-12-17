@@ -1,5 +1,7 @@
-//! Checks that tailscaled removed the foreground serve config of a stopped Tailscale tunnel:
-//! `tailscale serve status --json` runs a moment after it stops.
+//! Checks that a stopped Tailscale tunnel left no serve config behind: `tailscale serve status
+//! --json` runs a moment after it stops. Only the background config counts: a foreground session's
+//! config belongs to a running `tailscale serve` or `funnel` and goes with it, and it is not what
+//! `tailscale serve --https=<port> off` turns off.
 
 use crate::tailscale::PROGRAM;
 use openidea_plugin::host::Command;
@@ -8,7 +10,7 @@ use serde::de::IgnoredAny;
 use std::collections::{HashMap, HashSet};
 
 pub const VERIFY_TIMER: &str = "tailscale:verify";
-/// tailscaled drops a foreground config when the CLI's connection closes: wait for it.
+/// The check runs a moment after the stop, outside the call that stopped it.
 pub const VERIFY_DELAY_MS: u32 = 2000;
 
 /// The HTTPS port a stopped Tailscale tunnel served.
@@ -35,22 +37,11 @@ impl Pending {
     }
 }
 
-/// `ipn.ServeConfig`: only its TCP ports and the foreground sessions' configs.
+/// `ipn.ServeConfig`: only its background TCP ports.
 #[derive(Deserialize)]
 struct ServeConfig {
     #[serde(rename = "TCP", default)]
     tcp: HashMap<String, IgnoredAny>,
-    #[serde(rename = "Foreground", default)]
-    foreground: HashMap<String, ServeConfig>,
-}
-
-impl ServeConfig {
-    fn ports(&self, into: &mut HashSet<u16>) {
-        into.extend(self.tcp.keys().filter_map(|port| port.parse::<u16>().ok()));
-        for session in self.foreground.values() {
-            session.ports(into);
-        }
-    }
 }
 
 /// `tailscale serve status --json`.
@@ -58,13 +49,11 @@ pub fn status_command() -> Command {
     Command::new(PROGRAM).args(["serve", "status", "--json"])
 }
 
-/// The ports `tailscale serve status --json` lists, foreground sessions' included; `None` when
-/// the output is not a serve config.
+/// The background ports `tailscale serve status --json` lists; `None` when the output is not a
+/// serve config.
 pub fn served_ports(json: &str) -> Option<HashSet<u16>> {
     let config: ServeConfig = serde_json::from_str(json).ok()?;
-    let mut ports = HashSet::new();
-    config.ports(&mut ports);
-    Some(ports)
+    Some(config.tcp.keys().filter_map(|port| port.parse().ok()).collect())
 }
 
 /// The recorded tunnels whose port is still served and that no active Tailscale tunnel uses.
@@ -85,8 +74,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_background_and_foreground_ports() {
-        assert_eq!(served_ports(STATUS), Some(HashSet::from([443, 8443])));
+    fn lists_background_ports_only() {
+        assert_eq!(served_ports(STATUS), Some(HashSet::from([8443])));
     }
 
     #[test]

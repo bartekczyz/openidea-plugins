@@ -36,7 +36,7 @@ Visitors of a Dev Tunnels link see an anti-phishing page on their first visit. M
 Tailscale
 ---------
 
-Tailscale shares a target through this machine's Tailscale node with `tailscale serve` (tailnet) or `tailscale funnel` (internet), always in the foreground: the plugin never uses `--bg`, so stopping the tunnel (or closing the project) removes the share. Two seconds after a tunnel stops, the plugin checks `tailscale serve status --json` and warns when Tailscale still serves its port, with the command that turns it off. Tailscale must be running and signed in. After the provider, pick:
+Tailscale shares a target through this machine's Tailscale node with `tailscale serve` (tailnet) or `tailscale funnel` (internet), always in the foreground: the plugin never uses `--bg`, so stopping the tunnel (or closing the project) removes the share. Two seconds after a tunnel stops, the plugin checks `tailscale serve status --json` and warns when a background serve config still holds its port, with the command that turns it off. Tailscale must be running and signed in. After the provider, pick:
 
 - **Who can open the link**: **Tailnet** (people and devices in your tailnet) or **Public** (anyone with the link, through Funnel).
 - **Tunnel URL**: **New URL each time** (any free HTTPS port) or **Keep the same URL** (the same HTTPS port the next time you share the same target from this project, also after an IDE restart, when it is free).
@@ -49,7 +49,7 @@ Funnel and HTTPS must be enabled for your tailnet. When they are not, Tailscale 
 
 On a Mac with the App Store app, the CLI is inside the app: use the app's Install CLI option, or allow `process:tailscale` with `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. The App Store app refuses targets on other machines (not `localhost`).
 
-Requirements: OpenIDEA with plugin API 1.22 or newer (0.1.59+) and `cloudflared` on PATH ([install](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)) `devtunnel` on PATH ([install](https://learn.microsoft.com/azure/developer/dev-tunnels/get-started)) or `tailscale` ([install](https://tailscale.com/download)).
+Requirements: OpenIDEA with plugin API 1.22 or newer (0.1.59+) and `cloudflared` on PATH ([install](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)), `devtunnel` on PATH ([install](https://learn.microsoft.com/azure/developer/dev-tunnels/get-started)) or `tailscale` ([install](https://tailscale.com/download)).
 
 Commands
 --------

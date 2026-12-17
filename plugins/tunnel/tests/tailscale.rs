@@ -77,10 +77,44 @@ fn ports_are_shared_and_funnel_has_three() {
 #[test]
 fn a_stopped_tunnel_frees_its_port() {
     let mut ide = ide();
-    ide.forward_with(&["3000", "tailscale", "public", "keep"]).unwrap();
+    ide.forward_with(&["3000", "tailscale", "public", "new"]).unwrap();
     ide.run("stop", Some("t1")).unwrap();
     ide.forward_with(&["3001", "tailscale", "public", "keep"]).unwrap();
     assert_eq!(kept_port(&ide, "http://localhost:3001").as_deref(), Some("443"));
+}
+
+#[test]
+fn a_kept_port_is_left_to_its_tunnel_while_others_are_free() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "public", "keep"]).unwrap();
+    ide.run("stop", Some("t1")).unwrap();
+    ide.forward_with(&["3001", "tailscale", "public", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3001").as_deref(), Some("8443"));
+    ide.forward_with(&["3002", "tailscale", "tailnet", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3002").as_deref(), Some("10000"));
+    ide.forward_with(&["3003", "tailscale", "tailnet", "keep"]).unwrap();
+    assert_eq!(kept_port(&ide, "http://localhost:3003").as_deref(), Some("8444"));
+
+    ide.forward_with(&["3000", "tailscale", "public", "keep"]).unwrap();
+    assert!(ide.errors().is_empty());
+    assert_eq!(kept_port(&ide, "http://localhost:3000").as_deref(), Some("443"));
+}
+
+#[test]
+fn a_kept_port_taken_for_now_stays_kept() {
+    let mut ide = ide();
+    ide.forward_with(&["3000", "tailscale", "public", "keep"]).unwrap();
+    ide.run("stop", Some("t1")).unwrap();
+    // 8443, 10000, then 443: the only free one left.
+    for port in ["3001", "3002", "3003"] {
+        ide.forward_with(&[port, "tailscale", "public", "new"]).unwrap();
+    }
+    ide.run("stop", Some("t2")).unwrap();
+    // Runs on 8443 this time.
+    ide.forward_with(&["3000", "tailscale", "public", "keep"]).unwrap();
+    assert!(ide.errors().is_empty());
+    assert_eq!(poll_timers(&ide), 3);
+    assert_eq!(kept_port(&ide, "http://localhost:3000").as_deref(), Some("443"));
 }
 
 #[test]
@@ -190,9 +224,11 @@ fn warnings(ide: &Ide) -> Vec<(String, String)> {
 #[test]
 fn a_serve_config_left_after_stop_is_reported() {
     let mut ide = ide();
+    // On 443 and 8443.
     ide.forward_with(&["3000", "tailscale", "public", "new"]).unwrap();
+    ide.forward_with(&["3001", "tailscale", "public", "new"]).unwrap();
     assert!(!ide.host.timers().contains_key(VERIFY), "checked only after a stop");
-    ide.run("stop", Some("t1")).unwrap();
+    ide.run("stop-all", None).unwrap();
     serve_status(&ide, 0, SERVE_STATUS);
     ide.fire(VERIFY);
 
@@ -203,8 +239,9 @@ fn a_serve_config_left_after_stop_is_reported() {
         ("tailscale", &["serve", "status", "--json"].map(String::from)[..])
     );
     assert_eq!(runs[0].cwd.as_deref(), Some(ide.ctx().project().unwrap().root().unwrap().as_str()));
-    let funnel_off = "Turn it off with `tailscale funnel --https=443 off`";
-    assert_eq!(warnings(&ide), [("Tailscale still serves port 443".to_string(), funnel_off.to_string())]);
+    // 443 is only in a foreground session: that goes with its process.
+    let funnel_off = "Turn it off with `tailscale funnel --https=8443 off`";
+    assert_eq!(warnings(&ide), [("Tailscale still serves port 8443".to_string(), funnel_off.to_string())]);
 }
 
 #[test]
@@ -236,9 +273,10 @@ fn a_failed_status_says_nothing() {
 fn a_port_a_new_tunnel_serves_is_not_reported() {
     let mut ide = ide();
     ide.forward_with(&["3000", "tailscale", "public", "new"]).unwrap();
-    ide.run("stop", Some("t1")).unwrap();
-    // The next tunnel takes 443 again before the check.
     ide.forward_with(&["3001", "tailscale", "public", "new"]).unwrap();
+    ide.run("stop", Some("t2")).unwrap();
+    // The next tunnel takes 8443 again before the check.
+    ide.forward_with(&["3002", "tailscale", "public", "new"]).unwrap();
     serve_status(&ide, 0, SERVE_STATUS);
     ide.fire(VERIFY);
     assert!(warnings(&ide).is_empty());

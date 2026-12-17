@@ -109,12 +109,20 @@ fn allowed(v: Visibility) -> Vec<u16> {
     }
 }
 
-/// The HTTPS port for a new tunnel: `kept` when allowed and free, else the first free one.
-/// `used` are the ports of the Tailscale tunnels already running.
-pub fn assign_port(v: Visibility, used: &[u16], kept: Option<u16>) -> Result<u16, String> {
+/// Whether a tunnel of visibility `v` may use HTTPS port `port`.
+pub fn allows(v: Visibility, port: u16) -> bool {
+    allowed(v).contains(&port)
+}
+
+/// The HTTPS port for a new tunnel: `kept` when allowed and free, else the first free one not in
+/// `avoid`, else the first free one. `used` are the ports it can't have (the running Tailscale
+/// tunnels', and the one its last run found taken); `avoid` are ports another config held this
+/// session or another kept tunnel keeps.
+pub fn assign_port(v: Visibility, used: &[u16], avoid: &[u16], kept: Option<u16>) -> Result<u16, String> {
     let ports = allowed(v);
     let free = |p: &u16| !used.contains(p);
     kept.filter(|p| ports.contains(p) && free(p))
+        .or_else(|| ports.iter().copied().find(|p| free(p) && !avoid.contains(p)))
         .or_else(|| ports.into_iter().find(free))
         .ok_or_else(|| messages::no_free_port(v))
 }
@@ -153,9 +161,15 @@ fn link_in(line: &str) -> Option<&str> {
     }
 }
 
-/// The admin console link in the output of a tunnel that needs Funnel or HTTPS enabled.
+/// The first output line that fails a starting tunnel: what it failed on.
+pub fn first_failure(lines: &[String]) -> Option<&str> {
+    lines.iter().map(String::as_str).find(|line| output_failure(line, Visibility::Tailnet).is_some())
+}
+
+/// The admin console link in the output of a tunnel that failed because Funnel or HTTPS needs
+/// enabling.
 pub fn enable_link(lines: &[String]) -> Option<String> {
-    lines.iter().find_map(|line| link_in(line)).map(str::to_string)
+    first_failure(lines).and_then(link_in).map(str::to_string)
 }
 
 /// The port named by a "listener already exists" line.
@@ -270,50 +284,50 @@ mod tests {
 
     #[test]
     fn ports_share_one_pool_in_order() {
-        assert_eq!(assign_port(Visibility::Tailnet, &[], None), Ok(443));
-        assert_eq!(assign_port(Visibility::Tailnet, &[443], None), Ok(8443));
-        assert_eq!(assign_port(Visibility::Tailnet, &[443, 8443], None), Ok(10000));
-        assert_eq!(assign_port(Visibility::Tailnet, &[443, 8443, 10000], None), Ok(8444));
-        assert_eq!(assign_port(Visibility::Public, &[8443], None), Ok(443));
-        assert_eq!(assign_port(Visibility::Public, &[443, 10000], None), Ok(8443));
+        assert_eq!(assign_port(Visibility::Tailnet, &[], &[], None), Ok(443));
+        assert_eq!(assign_port(Visibility::Tailnet, &[443], &[], None), Ok(8443));
+        assert_eq!(assign_port(Visibility::Tailnet, &[443, 8443], &[], None), Ok(10000));
+        assert_eq!(assign_port(Visibility::Tailnet, &[443, 8443, 10000], &[], None), Ok(8444));
+        assert_eq!(assign_port(Visibility::Public, &[8443], &[], None), Ok(443));
+        assert_eq!(assign_port(Visibility::Public, &[443, 10000], &[], None), Ok(8443));
     }
 
     #[test]
     fn funnel_allows_three_ports() {
-        let err = assign_port(Visibility::Public, &[443, 8443, 10000], None).unwrap_err();
+        let err = assign_port(Visibility::Public, &[443, 8443, 10000], &[], None).unwrap_err();
         assert_eq!(
             err,
             "All HTTPS ports Tailscale Funnel allows (443, 8443, 10000) are in use. Stop a Tailscale tunnel first."
         );
         // A tailnet tunnel on a Funnel port does not free it.
-        assert!(assign_port(Visibility::Public, &[443, 8443, 10000, 8444], None).is_err());
+        assert!(assign_port(Visibility::Public, &[443, 8443, 10000, 8444], &[], None).is_err());
     }
 
     #[test]
     fn tailnet_allows_fifty_nine_ports() {
         let mut used = Vec::new();
         for _ in 0..59 {
-            used.push(assign_port(Visibility::Tailnet, &used, None).unwrap());
+            used.push(assign_port(Visibility::Tailnet, &used, &[], None).unwrap());
         }
         assert_eq!(used.len(), 59);
         assert_eq!(used.last(), Some(&8499));
         assert_eq!(
-            assign_port(Visibility::Tailnet, &used, None).unwrap_err(),
+            assign_port(Visibility::Tailnet, &used, &[], None).unwrap_err(),
             "All HTTPS ports for Tailscale tunnels are in use. Stop a Tailscale tunnel first."
         );
     }
 
     #[test]
     fn kept_port_is_reused_when_allowed_and_free() {
-        assert_eq!(assign_port(Visibility::Tailnet, &[443], Some(8450)), Ok(8450));
-        assert_eq!(assign_port(Visibility::Public, &[], Some(10000)), Ok(10000));
+        assert_eq!(assign_port(Visibility::Tailnet, &[443], &[], Some(8450)), Ok(8450));
+        assert_eq!(assign_port(Visibility::Public, &[], &[], Some(10000)), Ok(10000));
     }
 
     #[test]
     fn kept_port_busy_or_not_allowed_falls_back() {
-        assert_eq!(assign_port(Visibility::Tailnet, &[443, 8450], Some(8450)), Ok(8443));
-        assert_eq!(assign_port(Visibility::Public, &[], Some(8444)), Ok(443));
-        assert_eq!(assign_port(Visibility::Tailnet, &[], Some(9000)), Ok(443));
+        assert_eq!(assign_port(Visibility::Tailnet, &[443, 8450], &[], Some(8450)), Ok(8443));
+        assert_eq!(assign_port(Visibility::Public, &[], &[], Some(8444)), Ok(443));
+        assert_eq!(assign_port(Visibility::Tailnet, &[], &[], Some(9000)), Ok(443));
     }
 
     #[test]
@@ -374,6 +388,33 @@ mod tests {
             Some("Enable HTTPS in the Tailscale admin console, then retry: https://tailscale.com/s/https")
         );
         assert_eq!(enable_link(&[String::new(), funnel.into()]).as_deref(), Some("https://tailscale.com/s/no-funnel"));
+    }
+
+    #[test]
+    fn ports_to_avoid_are_given_last() {
+        assert_eq!(assign_port(Visibility::Public, &[], &[443], None), Ok(8443));
+        assert_eq!(assign_port(Visibility::Public, &[8443], &[443, 10000], None), Ok(443));
+        assert_eq!(assign_port(Visibility::Tailnet, &[443], &[8443, 10000], None), Ok(8444));
+        // A kept port is used even when avoided; a used one never.
+        assert_eq!(assign_port(Visibility::Public, &[], &[443], Some(443)), Ok(443));
+        assert!(assign_port(Visibility::Public, &[443, 8443, 10000], &[], Some(443)).is_err());
+    }
+
+    #[test]
+    fn allowed_ports() {
+        assert!(allows(Visibility::Public, 10000) && allows(Visibility::Tailnet, 8499));
+        assert!(!allows(Visibility::Public, 8444) && !allows(Visibility::Tailnet, 80));
+    }
+
+    #[test]
+    fn only_the_first_failure_gives_an_enable_link() {
+        let link = "https://login.tailscale.com/f/funnel?node=n1";
+        let lines = |first: &str| vec!["Available on the internet:".to_string(), first.into(), link.into()];
+        assert_eq!(first_failure(&lines("Tailscale is stopped.")), Some("Tailscale is stopped."));
+        assert_eq!(enable_link(&lines("Tailscale is stopped.")), None);
+        assert_eq!(first_failure(&lines("")), Some(link));
+        assert_eq!(enable_link(&lines("")).as_deref(), Some(link));
+        assert_eq!(first_failure(&["https://box.tail1234.ts.net/".into()]), None);
     }
 
     #[test]
