@@ -147,6 +147,8 @@ mod tests {
             fixes: Vec::new(),
             output: output.iter().map(|l| l.to_string()).collect(),
             run_lines: output.len(),
+            output_seq: 0,
+            auto_start: false,
             from_window: true,
             visibility: Visibility::Private,
             keep_url,

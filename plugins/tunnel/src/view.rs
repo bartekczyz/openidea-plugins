@@ -1,6 +1,7 @@
 //! The Tunnels tool window: its page's requests, the state pushed to it, and the tab
 //! badge and status bar item of the window it belongs to.
 
+use crate::edit::Edit;
 use crate::failure::classify;
 use crate::login::Begin;
 use crate::picks::{self, last_provider_key};
@@ -68,6 +69,7 @@ impl TunnelPlugin {
             Request::Copy { id } => self.live_url(ctx, &id).map_or(Ok(()), |url| host::copy_to_clipboard(&url)),
             Request::Open { id } => self.live_url(ctx, &id).map_or(Ok(()), |url| host::open_url(&url)),
             Request::Fix { provider, fix } => self.fix(&provider, fix),
+            Request::Update { id, edit } => stale_ok(self.update(ctx, &id, &edit)),
         }
     }
 
@@ -92,6 +94,26 @@ impl TunnelPlugin {
         let (project, root) = window_project(ctx)?;
         let error = self.add_tunnel(ctx, &project, &root, input, provider_id).err();
         host::post_view_message(VIEW, &protocol::add_result_json(&root, error.as_deref()))
+    }
+
+    /// Edits a tunnel the page asked for and replies with `update-result`. A change to
+    /// where or how a running tunnel is shared restarts it in place.
+    fn update(&mut self, ctx: &Invocation, id: &str, edit: &Edit) -> Result<(), Error> {
+        let (project, root) = window_project(ctx)?;
+        self.tunnel_in(ctx, id)?;
+        let edited = self.supervisor.edit(id, edit);
+        if edited.is_ok() {
+            self.edited_keep(id, &project);
+        }
+        let (error, notice) = match edited {
+            Err(error) => (Some(error), None),
+            Ok(false) => (None, None),
+            Ok(true) => {
+                self.restart_tunnel(ctx, &project, &root, id);
+                (None, Some(messages::SETTINGS_CHANGED))
+            }
+        };
+        host::post_view_message(VIEW, &protocol::update_result_json(&root, id, error.as_deref(), notice))
     }
 
     /// Why nothing started, as the page shows it.

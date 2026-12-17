@@ -62,7 +62,7 @@ fn keep_key(root: &str) -> String {
 }
 
 /// Refuses a target the provider can't share.
-fn check_target(id: ProviderId, target: &Target) -> Result<(), String> {
+pub(crate) fn check_target(id: ProviderId, target: &Target) -> Result<(), String> {
     match provider(id).local_only() && !is_local(target) {
         true => Err(messages::LOCAL_ONLY.into()),
         false => Ok(()),

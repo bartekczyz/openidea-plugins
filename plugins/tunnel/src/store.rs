@@ -99,6 +99,16 @@ pub fn remove(key: &str) {
     let _ = storage::delete(key);
 }
 
+/// Sets whether tunnel `id` of `root` is to be kept; whether it has a record.
+pub fn set_keep(root: &str, id: &str, keep: bool) -> bool {
+    let key = key(root, id);
+    let Some(record) = read(&key) else { return false };
+    if record.keep != keep {
+        write(&key, &Record { keep, ..record });
+    }
+    true
+}
+
 /// Whether tunnel `id` of `root` is kept: one that is not is deleted when it ends.
 pub fn kept(root: &str, id: &str) -> bool {
     read(&key(root, id)).is_some_and(|r| r.kept())
@@ -242,5 +252,20 @@ mod tests {
         assert!(kept("/p", "kept.euw"));
         assert!(!kept("/q", "setup.euw"));
         assert!(!kept("/p", "missing.euw"), "no record");
+    }
+
+    #[test]
+    fn set_keep_changes_only_the_keep_flag_of_an_existing_record() {
+        let _host = MockHost::install().with_capabilities(&["storage"]);
+        let origin = "http://localhost:3000";
+        let k = key("/p", "x.euw");
+        write(&k, &record(Some(Visibility::Tenant), true, true, origin));
+        assert!(set_keep("/p", "x.euw", false));
+        assert_eq!(read(&k), Some(record(Some(Visibility::Tenant), false, true, origin)));
+        assert!(!kept("/p", "x.euw"));
+        assert!(set_keep("/p", "x.euw", true));
+        assert!(kept("/p", "x.euw"));
+        assert!(!set_keep("/p", "missing.euw", true));
+        assert_eq!(read(&key("/p", "missing.euw")), None);
     }
 }

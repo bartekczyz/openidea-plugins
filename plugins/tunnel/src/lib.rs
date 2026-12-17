@@ -3,6 +3,7 @@
 mod cleanup;
 mod cloudflare;
 mod devtunnel;
+mod edit;
 mod failure;
 mod host_child;
 mod login;
@@ -216,6 +217,39 @@ impl TunnelPlugin {
         Ok(None)
     }
 
+    /// Restarts an edited tunnel in place with its new settings and keeps polling it: stops
+    /// it (deleting its Dev Tunnels tunnel when not kept, as any stop does), then starts it
+    /// through a fresh launch. When that fails the tunnel ends failed, with the user told as
+    /// for a retry.
+    fn restart_tunnel(&mut self, ctx: &Invocation, project: &Project, root: &str, id: &str) {
+        self.stop_one(id, Some(project));
+        self.reap_at_limit(ctx);
+        let Some(t) = self.supervisor.tunnel(id) else { return };
+        let (target, provider_id) = (t.target.clone(), t.provider);
+        let launch = self.launch(root, &target, provider_id, t.visibility, t.keep_url);
+        let program = provider(provider_id).program();
+        let spawn = |command: &Command| spawn(project, command);
+        let restarted = self.supervisor.restart(id, launch, (self.clock)(), spawn, |e| classify(e, program));
+        self.note_availability(provider_id, restarted.as_ref().err());
+        match restarted {
+            Ok(id) => self.keep_polling(Some(project), root, &id),
+            Err(error) => {
+                self.forget_timer(root, id);
+                report_failure(Some(project), &target.label(), &error, Some(id), provider_id);
+            }
+        }
+    }
+
+    /// After an edit of a Dev Tunnel: its stored tunnel takes the keep-URL setting, and one
+    /// no longer kept is deleted when the tunnel does not run (a running one is when it stops).
+    fn edited_keep(&mut self, id: &str, project: &Project) {
+        let Some(t) = self.supervisor.tunnel(id).filter(|t| t.provider == ProviderId::DevTunnels) else { return };
+        let Some(remote) = t.devtunnel_id.as_deref() else { return };
+        if store::set_keep(&t.project, remote, t.keep_url) && !self.supervisor.is_running(id) {
+            self.delete_remote(id, Some(project));
+        }
+    }
+
     /// How a tunnel comes up. A kept Dev Tunnels tunnel hosts the project's kept tunnel for the
     /// same target that no running tunnel hosts, when there is one (see `store::reuse`).
     fn launch(&self, root: &str, target: &Target, id: ProviderId, v: Visibility, keep: bool) -> Box<dyn Launch> {
@@ -338,17 +372,19 @@ impl TunnelPlugin {
     }
 
     /// Polls a tunnel; refreshes the window (the one that started it) when its status
-    /// changed, a change is still unshown or it no longer runs. A tunnel that no longer
-    /// runs is not polled again.
+    /// changed, it printed output, a change is still unshown or it no longer runs. A
+    /// tunnel that no longer runs is not polled again.
     fn on_poll(&mut self, timer: &str, ctx: &Invocation) {
         let Some(id) = timer_tunnel(timer).map(String::from) else { return };
         let unshown = self.unshown.remove(&id);
         let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { return };
+        let output_seq = self.supervisor.tunnel(&id).map(|t| t.output_seq);
         let changed = self.poll_changed(&id, ctx);
+        let new_output = self.supervisor.tunnel(&id).map(|t| t.output_seq) != output_seq;
         if self.supervisor.is_running(&id) {
             self.keep_polling(project_for(&root, ctx).as_ref(), &root, &id);
         }
-        if changed || unshown || !self.supervisor.is_running(&id) {
+        if changed || unshown || new_output || !self.supervisor.is_running(&id) {
             self.refresh(ctx);
         }
     }

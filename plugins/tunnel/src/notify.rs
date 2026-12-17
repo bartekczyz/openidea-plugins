@@ -105,6 +105,8 @@ mod tests {
             fixes: Vec::new(),
             output: Vec::new(),
             run_lines: 0,
+            output_seq: 0,
+            auto_start: false,
             from_window: true,
             visibility: Visibility::Public,
             keep_url: false,

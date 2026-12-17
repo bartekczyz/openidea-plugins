@@ -4,6 +4,8 @@ use crate::failure::{Failure, Fix};
 use crate::messages;
 use crate::provider::{ProviderId, provider};
 use crate::target::Target;
+use std::iter::Peekable;
+use std::str::Chars;
 
 /// How long a starting tunnel may take to print its URL.
 pub const URL_TIMEOUT_MS: u64 = 30_000;
@@ -75,6 +77,10 @@ pub struct Tunnel {
     /// How many lines the current run pushed (at most `OUTPUT_LINES`): the tail of
     /// `output` that belongs to it.
     pub run_lines: usize,
+    /// Counts every pushed line, so a poll can tell new output once `output` is capped.
+    pub output_seq: u64,
+    /// Start when the project opens (stored only for now).
+    pub auto_start: bool,
     /// Whether it was started from a window (so a window may show prompts for it).
     pub from_window: bool,
     pub visibility: Visibility,
@@ -176,24 +182,77 @@ impl Tunnel {
     }
 
     pub fn push_output(&mut self, line: &str) {
-        self.output.push(line.to_string());
+        self.output.push(strip_ansi(line));
+        self.output_seq += 1;
         self.run_lines = (self.run_lines + 1).min(OUTPUT_LINES);
         let excess = self.output.len().saturating_sub(OUTPUT_LINES);
         self.output.drain(..excess);
+    }
+
+    /// A finished tunnel whose restart could not start its program: failed with `failure`.
+    pub fn fail_to_start(&mut self, failure: Failure) {
+        if !self.is_active() {
+            self.set_failed(failure.message);
+            self.fixes = failure.fixes;
+        }
+    }
+
+    fn set_failed(&mut self, reason: String) {
+        self.status = Status::Failed;
+        self.url = None;
+        self.error = Some(reason);
     }
 
     fn fail(&mut self, reason: String) -> bool {
         if !self.is_active() {
             return false;
         }
-        self.status = Status::Failed;
-        self.url = None;
-        self.error = Some(reason);
+        self.set_failed(reason);
         true
     }
 
     fn program(&self) -> &'static str {
         provider(self.provider).program()
+    }
+}
+
+/// Removes terminal escapes (CSI, OSC, other `ESC x`) and control characters except tab.
+pub(crate) fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => skip_escape(&mut chars),
+            c if c != '\t' && (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Consumes the rest of an escape sequence whose `ESC` was just read.
+fn skip_escape(chars: &mut Peekable<Chars>) {
+    match chars.next() {
+        Some('[') => {
+            // CSI: parameters, then a final byte 0x40..=0x7E.
+            let _ = chars.find(|c| ('\u{40}'..='\u{7e}').contains(c));
+        }
+        Some(']') => skip_osc(chars),
+        _ => {}
+    }
+}
+
+/// An OSC runs up to BEL or `ESC \`.
+fn skip_osc(chars: &mut Peekable<Chars>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{7}' => return,
+            '\u{1b}' => {
+                chars.next_if_eq(&'\\');
+                return;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -234,6 +293,8 @@ mod tests {
             fixes: Vec::new(),
             output: vec![],
             run_lines: 0,
+            output_seq: 0,
+            auto_start: false,
             from_window: true,
             visibility: Visibility::Public,
             keep_url: false,
@@ -423,6 +484,48 @@ mod tests {
             assert!(!t.restart());
             assert_eq!(t.status, status);
         }
+    }
+
+    #[test]
+    fn strips_colours_and_cursor_moves() {
+        assert_eq!(strip_ansi("\x1b[32mINF\x1b[0m started"), "INF started");
+        assert_eq!(strip_ansi("\x1b[2K\x1b[1Gline\x1b[?25h"), "line");
+    }
+
+    #[test]
+    fn strips_osc_hyperlinks_with_either_terminator() {
+        assert_eq!(strip_ansi("\x1b]8;;https://a.b\x1b\\link\x1b]8;;\x1b\\"), "link");
+        assert_eq!(strip_ansi("\x1b]0;title\x07text"), "text");
+    }
+
+    #[test]
+    fn strips_two_byte_escapes_and_a_lone_trailing_esc() {
+        assert_eq!(strip_ansi("a\x1b=b\x1b7c"), "abc");
+        assert_eq!(strip_ansi("end\x1b"), "end");
+        assert_eq!(strip_ansi("\x1b[31"), "");
+    }
+
+    #[test]
+    fn strips_control_chars_but_keeps_tabs() {
+        assert_eq!(strip_ansi("a\tb\rc\x07d\x00e"), "a\tbcde");
+    }
+
+    #[test]
+    fn plain_and_non_ascii_text_is_unchanged() {
+        for s in ["", "plain text", "zażółć gęślą 日本語 ✓ 🚀"] {
+            assert_eq!(strip_ansi(s), s);
+        }
+    }
+
+    #[test]
+    fn push_output_stores_stripped_lines_and_counts_past_the_cap() {
+        let mut t = tunnel(Status::Starting);
+        t.push_output("\x1b[32mINF\x1b[0m up");
+        assert_eq!((t.output.as_slice(), t.output_seq), (["INF up".to_string()].as_slice(), 1));
+        for i in 0..OUTPUT_LINES + 3 {
+            t.push_output(&format!("l{i}"));
+        }
+        assert_eq!((t.output.len(), t.output_seq), (OUTPUT_LINES, OUTPUT_LINES as u64 + 4));
     }
 
     #[test]
