@@ -6,7 +6,7 @@ use crate::protocol::{self, FixKind, ProviderState, Request};
 use crate::provider::{ProviderId, provider};
 use crate::timer::root_hash;
 use crate::tunnel::Tunnel;
-use crate::{TunnelPlugin, messages, open_install_page, target, window, window_project};
+use crate::{TunnelPlugin, messages, open_install_page, target, window, window_project, window_root};
 use openidea_plugin::host;
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Project};
@@ -126,8 +126,8 @@ impl TunnelPlugin {
     /// Updates the calling window: its page's state, the tab badge and the status bar item.
     /// Does nothing for a call without a window.
     pub(crate) fn refresh(&self, ctx: &Invocation) {
-        let Some(root) = ctx.project().and_then(|p| p.root().ok()) else { return };
-        self.post_state(&root);
+        let Some(root) = window_root(ctx) else { return };
+        self.post_state(&root, true);
         let _ = host::set_view_badge(VIEW, window::badge(self.supervisor.live_count(&root)).as_deref());
         let tunnels: Vec<&Tunnel> = self.supervisor.tunnels_of(&root).collect();
         let _ = match window::status_item(&tunnels) {
@@ -136,14 +136,15 @@ impl TunnelPlugin {
         };
     }
 
-    /// Posts the state of the project at `root` to the page.
-    pub(crate) fn post_state(&self, root: &str) {
+    /// Posts the state of the project at `root` to the page; `window` is whether the call
+    /// has a window (whose page alone gets it).
+    pub(crate) fn post_state(&self, root: &str, window: bool) {
         let tunnels: Vec<&Tunnel> = self.supervisor.tunnels_of(root).collect();
         let providers: Vec<ProviderState> =
             ProviderId::all().iter().map(|id| ProviderState::new(provider(*id), self.unavailable.get(id))).collect();
         let last = host::storage::get(&last_provider_key(root)).ok().flatten();
         let last = last.as_deref().unwrap_or(ProviderId::Cloudflare.as_str());
-        let _ = host::post_view_message(VIEW, &protocol::state_json(root, &tunnels, &providers, last));
+        let _ = host::post_view_message(VIEW, &protocol::state_json(root, window, &tunnels, &providers, last));
     }
 }
 
@@ -187,6 +188,37 @@ mod tests {
         let event = host.fire_timer(&timer).unwrap();
         plugin.handle_events(&[event], &host.invocation());
         (host, plugin)
+    }
+
+    #[test]
+    fn a_change_reaped_from_another_window_is_shown_by_the_tunnels_own_timer() {
+        let host = MockHost::install().with_capabilities(&["project.read", "storage", "clipboard", "events"]);
+        let mut plugin = TunnelPlugin::with_clock(|| 0);
+        for port in 3000..3008 {
+            let target = target::parse(&port.to_string()).unwrap();
+            let start = |_: &_| -> Result<Box<dyn TunnelProcess>, Error> { Ok(Box::new(Cloudflared(false))) };
+            let id = plugin.supervisor.start(ROOT, target, ProviderId::Cloudflare, false, 0, start).unwrap();
+            plugin.schedule_poll(ROOT, &id).unwrap();
+        }
+        // A start in another project's window polls them all: they go live there.
+        host.set_project_root(Some("/other"));
+        plugin.reap_at_limit(&host.invocation());
+        assert_eq!(plugin.supervisor.live_count(ROOT), 8);
+        assert!(host.view_messages().is_empty());
+
+        // Their own window learns it from the next poll, which finds nothing new itself.
+        host.set_project_root(Some(ROOT));
+        let event = host.fire_timer(&poll_timer_id(ROOT, "t1")).unwrap();
+        plugin.handle_events(&[event], &host.invocation());
+        assert_eq!(last_state(&host)["tunnels"][7]["status"], "live");
+        assert_eq!(host.view_badges().get(VIEW).map(String::as_str), Some("8"));
+        assert!(plugin.unshown.iter().all(|id| id != "t1"));
+
+        // Shown once: the next poll without a change posts nothing.
+        let posted = host.view_messages().len();
+        let event = host.fire_timer(&poll_timer_id(ROOT, "t1")).unwrap();
+        plugin.handle_events(&[event], &host.invocation());
+        assert_eq!(host.view_messages().len(), posted);
     }
 
     fn send(host: &MockHost, plugin: &mut TunnelPlugin, json: &str) -> Result<(), Error> {

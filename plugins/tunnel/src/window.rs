@@ -57,6 +57,7 @@ mod tests {
             url: url.map(String::from),
             error: None,
             output: vec![],
+            run_lines: 0,
             started_at_ms: 0,
             from_window: true,
         }

@@ -29,7 +29,8 @@
   const STATUS_TEXT = { starting: "Starting", live: "Live", failed: "Failed", stopped: "Stopped" };
 
   /**
-   * Project root of the first `state` received; messages for other roots are ignored.
+   * Project root this page shows: taken from every `state` with `window: true` (posted to
+   * this window alone). Until it is known, and for other roots, messages are ignored.
    */
   let project = null;
 
@@ -133,10 +134,13 @@
       return;
     }
     if (message.op === "state") {
-      if (project === null) {
+      if (message.window === true) {
+        if (project !== null && message.project !== project) {
+          forgetProject();
+        }
         project = message.project;
-      }
-      if (message.project !== project) {
+      } else if (message.project !== project) {
+        // Not addressed to this window: only an update of the project it shows counts.
         return;
       }
       received = true;
@@ -161,6 +165,16 @@
         els.target.select();
       }
     }
+  }
+
+  /**
+   * Drops what belonged to the previous project when the window shows another one: its
+   * selection and an `add` whose reply will never be for this page.
+   */
+  function forgetProject() {
+    selectedId = null;
+    pendingAdd = false;
+    els.error.textContent = "";
   }
 
   /**

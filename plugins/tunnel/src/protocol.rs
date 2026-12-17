@@ -107,6 +107,9 @@ fn status_name(status: Status) -> &'static str {
 struct State<'a> {
     op: &'static str,
     project: &'a str,
+    /// Posted from a call with a window, so only that window's page gets it: the page
+    /// takes its project from it. Other states only update a page already on `project`.
+    window: bool,
     tunnels: Vec<TunnelView<'a>>,
     providers: &'a [ProviderState],
     #[serde(rename = "lastProvider")]
@@ -115,9 +118,10 @@ struct State<'a> {
     detected: [(); 0],
 }
 
-/// The whole window state for one project.
+/// The whole window state for one project; `window` as in [`State`].
 pub(crate) fn state_json(
     project: &str,
+    window: bool,
     tunnels: &[&Tunnel],
     providers: &[ProviderState],
     last_provider: &str,
@@ -125,6 +129,7 @@ pub(crate) fn state_json(
     let state = State {
         op: "state",
         project,
+        window,
         tunnels: tunnels.iter().map(|t| TunnelView::new(t)).collect(),
         providers,
         last_provider,
@@ -169,6 +174,7 @@ mod tests {
             url: None,
             error: None,
             output: vec![],
+            run_lines: 0,
             started_at_ms: 0,
             from_window: true,
         }
@@ -289,7 +295,7 @@ mod tests {
         starting.id = "t4".into();
         let tunnels = [&live, &failed, &stopped, &starting];
         let providers = [cloudflare_state(None)];
-        let value = parsed(&state_json("/p", &tunnels, &providers, "cloudflare"));
+        let value = parsed(&state_json("/p", true, &tunnels, &providers, "cloudflare"));
 
         let tunnel_json = |id: &str, status: &str, url: Value, reason: Value| {
             json!({
@@ -303,6 +309,7 @@ mod tests {
             json!({
                 "op": "state",
                 "project": "/p",
+                "window": true,
                 "tunnels": [
                     tunnel_json("t1", "live", json!("https://a.trycloudflare.com"), Value::Null),
                     tunnel_json("t2", "failed", Value::Null, json!("cloudflared exited with code 1")),
@@ -321,7 +328,8 @@ mod tests {
 
     #[test]
     fn empty_state() {
-        let value = parsed(&state_json("/p", &[], &[], "cloudflare"));
+        let value = parsed(&state_json("/p", false, &[], &[], "cloudflare"));
+        assert_eq!(value["window"], json!(false));
         assert_eq!(value["tunnels"], json!([]));
         assert_eq!(value["providers"], json!([]));
         assert_eq!(value["detected"], json!([]));
@@ -330,7 +338,7 @@ mod tests {
     #[test]
     fn project_text_is_escaped() {
         let root = "/p/\"quoted\"\\x";
-        assert_eq!(parsed(&state_json(root, &[], &[], "cloudflare"))["project"], json!(root));
+        assert_eq!(parsed(&state_json(root, true, &[], &[], "cloudflare"))["project"], json!(root));
     }
 
     #[test]

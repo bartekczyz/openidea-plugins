@@ -87,6 +87,6 @@ command = "forward-port"
 [[contributes.views]]
 id = "tunnels"
 title = "Tunnels"
-icon = "icon.svg"
+icon = "toolwindow-ports"
 location = "bottom"
 web = "web/index.html"

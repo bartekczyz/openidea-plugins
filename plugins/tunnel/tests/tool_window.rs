@@ -17,7 +17,7 @@ fn tunnels(state: &Value) -> Vec<Value> {
 }
 
 fn statuses(ide: &Ide) -> Vec<String> {
-    tunnels(&ide.last_state()).iter().map(|t| t["status"].as_str().unwrap().to_owned()).collect()
+    statuses_of(&ide.last_state())
 }
 
 fn stored(ide: &Ide, prefix: &str) -> Vec<String> {
@@ -33,6 +33,7 @@ fn snapshot_posts_the_window_state() {
         json!({
             "op": "state",
             "project": ROOT,
+            "window": true,
             "tunnels": [],
             "providers": [{
                 "id": "cloudflare",
@@ -244,8 +245,26 @@ fn closing_the_project_posts_its_stopped_tunnels() {
     ide.send(ADD_5173).unwrap();
     ide.deliver(Event::ProjectClosed(ROOT.into()));
     let state = ide.last_state();
-    assert_eq!(state["project"], ROOT);
+    assert_eq!((&state["project"], &state["window"]), (&json!(ROOT), &json!(false)));
     assert_eq!(statuses(&ide), ["stopped"]);
+}
+
+#[test]
+fn after_a_project_closes_its_window_shows_what_it_shows_now() {
+    let mut ide = Ide::new();
+    ide.send(ADD_5173).unwrap();
+    let timer = ide.host.timers().into_keys().next().unwrap();
+    // The window stays open on another project; the event has no window.
+    ide.deliver(Event::ProjectClosed(ROOT.into()));
+    assert!(ide.host.status_items().contains_key(VIEW), "only a call with the window can clear it");
+    ide.host.set_project_root(Some("/next"));
+
+    ide.fire(&timer);
+    assert!(ide.host.timers().is_empty(), "the stopped tunnel is not polled again");
+    let state = ide.last_state();
+    assert_eq!((&state["project"], &state["window"]), (&json!("/next"), &json!(true)));
+    assert!(!ide.host.status_items().contains_key(VIEW));
+    assert!(ide.host.view_badges().is_empty());
 }
 
 #[test]
@@ -302,17 +321,30 @@ fn an_add_that_cannot_be_polled_fails() {
 }
 
 #[test]
-fn reaping_at_the_limit_posts_the_projects_that_changed() {
+fn a_change_reaped_from_another_window_is_shown_by_the_tunnels_own_timer() {
     let mut ide = Ide::new();
     for port in 3000..3008 {
         ide.send(&format!(r#"{{"op":"add","target":"{port}","provider":"cloudflare"}}"#)).unwrap();
     }
+    let timers: Vec<String> = ide.host.timers().into_keys().collect();
+    let root_states = |ide: &Ide| ide.posted_op("state").into_iter().filter(|s| s["project"] == ROOT).count();
+    let before = root_states(&ide);
     ide.advance(30_000);
     ide.host.set_project_root(Some("/other"));
     ide.send(ADD_5173).unwrap();
-    let reaped: Vec<Value> = ide.posted_op("state").into_iter().filter(|s| s["project"] == ROOT).collect();
-    let last = reaped.last().unwrap();
-    assert!(tunnels(last).iter().all(|t| t["status"] == "failed"), "{last}");
-    assert_eq!(ide.last_state()["project"], "/other");
     assert_eq!(statuses(&ide), ["starting"]);
+    assert_eq!(root_states(&ide), before, "this window's page would ignore them");
+    assert_eq!(ide.host.timers().len(), 9, "the reaped tunnels' timers are kept");
+
+    // Their timers fire in their own window: it shows the change once, then stops polling.
+    ide.host.set_project_root(Some(ROOT));
+    let before = ide.posted_op("state").len();
+    ide.fire(&timers[0]);
+    assert_eq!(ide.posted_op("state").len(), before + 1);
+    assert_eq!(statuses(&ide), ["failed"; 8]);
+    assert_eq!(ide.host.timers().len(), 8);
+}
+
+fn statuses_of(state: &Value) -> Vec<String> {
+    tunnels(state).iter().map(|t| t["status"].as_str().unwrap().to_owned()).collect()
 }

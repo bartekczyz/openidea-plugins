@@ -33,6 +33,9 @@ pub struct Tunnel {
     pub error: Option<String>,
     /// The last `OUTPUT_LINES` lines of both streams: per poll, stdout lines then stderr lines.
     pub output: Vec<String>,
+    /// How many lines the current run pushed (at most `OUTPUT_LINES`): the tail of
+    /// `output` that belongs to it.
+    pub run_lines: usize,
     pub started_at_ms: u64,
     /// Whether it was started from a window (so a window may show prompts for it).
     pub from_window: bool,
@@ -56,7 +59,8 @@ impl Tunnel {
 
     /// A tunnel never exits successfully on its own, so any exit is a failure.
     pub fn on_exit(&mut self, code: i32) -> bool {
-        let last = self.output.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
+        let run = &self.output[self.output.len().saturating_sub(self.run_lines)..];
+        let last = run.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
         let last = last.map(shorten);
         let reason = messages::exited(self.program(), code, last.as_deref());
         self.fail(reason)
@@ -96,7 +100,8 @@ impl Tunnel {
         }
     }
 
-    /// Stopped or failed -> Starting again, keeping the output. Ignored while active.
+    /// Stopped or failed -> Starting again, keeping the output (a new run starts in it).
+    /// Ignored while active.
     pub fn restart(&mut self, now_ms: u64) -> bool {
         if self.is_active() {
             return false;
@@ -104,12 +109,14 @@ impl Tunnel {
         self.status = Status::Starting;
         self.url = None;
         self.error = None;
+        self.run_lines = 0;
         self.started_at_ms = now_ms;
         true
     }
 
     pub fn push_output(&mut self, line: &str) {
         self.output.push(line.to_string());
+        self.run_lines = (self.run_lines + 1).min(OUTPUT_LINES);
         let excess = self.output.len().saturating_sub(OUTPUT_LINES);
         self.output.drain(..excess);
     }
@@ -156,6 +163,7 @@ mod tests {
             url: None,
             error: None,
             output: vec![],
+            run_lines: 0,
             started_at_ms: 0,
             from_window: true,
         }
@@ -287,7 +295,35 @@ mod tests {
             assert!(t.restart(42));
             assert_eq!((t.status, t.url.clone(), t.error.clone(), t.started_at_ms), (Status::Starting, None, None, 42));
             assert_eq!(t.output, ["old line"]);
+            assert_eq!(t.run_lines, 0);
         }
+    }
+
+    #[test]
+    fn an_exit_after_a_restart_quotes_only_the_new_run() {
+        let mut t = tunnel(Status::Starting);
+        t.push_output("old: port in use");
+        assert!(t.on_exit(1));
+        assert!(t.restart(5));
+        assert!(t.on_exit(2));
+        assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 2"));
+
+        assert!(t.restart(6));
+        t.push_output("new: bad config");
+        t.push_output("");
+        assert!(t.on_exit(3));
+        assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 3: new: bad config"));
+    }
+
+    #[test]
+    fn a_run_longer_than_the_kept_output_quotes_its_last_line() {
+        let mut t = tunnel(Status::Starting);
+        for i in 0..OUTPUT_LINES + 5 {
+            t.push_output(&format!("line {i}"));
+        }
+        assert_eq!(t.run_lines, OUTPUT_LINES);
+        t.on_exit(1);
+        assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 1: line 204"));
     }
 
     #[test]

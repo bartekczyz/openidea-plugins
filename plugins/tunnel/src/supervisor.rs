@@ -82,6 +82,7 @@ impl Supervisor {
             url: None,
             error: None,
             output: Vec::new(),
+            run_lines: 0,
             started_at_ms: now_ms,
             from_window,
         });
