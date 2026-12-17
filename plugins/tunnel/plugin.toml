@@ -25,7 +25,7 @@ optional = [
 [capabilities.reasons]
 "project.read" = "Finds the project's root folder to run tunnels from and to stop them when the project closes."
 "storage" = "Remembers the last port you shared."
-"clipboard" = "Copies a tunnel's public URL on request."
+"clipboard" = "Copies a tunnel's public link when it's ready and from Copy Link."
 "events" = "Stops a project's tunnels when the project closes."
 "process:cloudflared" = "Runs cloudflared to open a quick tunnel to your local port."
 "fs.read:~/.cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."

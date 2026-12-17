@@ -17,7 +17,7 @@ use crate::host_child::HostChild;
 use crate::notify::Message;
 use crate::provider::{ProviderId, provider};
 use crate::supervisor::{Change, Supervisor, TunnelProcess};
-use crate::timer::{is_poll_timer, poll_timer_id};
+use crate::timer::{is_poll_timer, poll_timer_id, root_hash};
 use openidea_plugin::host::{self, Command};
 use openidea_plugin::{Context, Error, Event, EventKind, Invocation, Plugin, Project, register_plugin};
 use std::sync::OnceLock;
@@ -58,6 +58,10 @@ fn project_for(root: &str, ctx: &Invocation) -> Option<Project> {
     ctx.project().filter(same).or_else(|| host::projects().ok()?.into_iter().find(same))
 }
 
+fn last_target_key(root: &str) -> String {
+    format!("last-target:{}", root_hash(root))
+}
+
 fn window_project(ctx: &Invocation) -> Result<(Project, String), Error> {
     let project = ctx.project().ok_or_else(|| Error::Invalid(messages::NO_PROJECT.into()))?;
     let root = project.root()?;
@@ -81,43 +85,57 @@ impl TunnelPlugin {
 
     fn forward_port(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
         let (project, root) = window_project(ctx)?;
-        let input = host::input(messages::TARGET_PROMPT, None)?.ok_or(Error::Cancelled)?;
+        let key = last_target_key(&root);
+        let last = host::storage::get(&key).ok().flatten();
+        let input = host::input(messages::TARGET_PROMPT, last.as_deref())?.ok_or(Error::Cancelled)?;
         let target = target::parse(&input).map_err(Error::Invalid)?;
-        warn_about_config(&project);
         let now = (self.clock)();
         let started = self
             .supervisor
             .start(&root, target.clone(), ProviderId::Cloudflare, true, now, |command| spawn(&project, command));
-        self.after_start(&project, &root, &target.label(), started.map(drop), None);
+        if started.is_ok() {
+            let _ = host::storage::set(&key, input.trim());
+            warn_about_config(&project);
+        }
+        self.after_start(&project, &root, &target.label(), started, None);
         Ok(None)
     }
 
     fn retry(&mut self, ctx: &Invocation, id: &str) -> Result<Option<String>, Error> {
         let tunnel = self.supervisor.tunnel(id).ok_or_else(|| Error::NotFound(messages::NO_TUNNEL.into()))?;
+        if tunnel.is_active() {
+            return Err(Error::Invalid(messages::NOT_RETRYABLE.into()));
+        }
         let (root, label) = (tunnel.project.clone(), tunnel.target.label());
         let project = project_for(&root, ctx).ok_or_else(|| Error::NotFound(messages::NO_TUNNEL.into()))?;
         let now = (self.clock)();
         let started = self.supervisor.retry(id, now, |command| spawn(&project, command));
-        match started {
-            Err(error @ Error::Invalid(_)) if error == Error::Invalid(messages::NOT_RETRYABLE.into()) => Err(error),
-            started => {
-                self.after_start(&project, &root, &label, started.map(drop), Some(id));
-                Ok(None)
-            }
-        }
+        self.after_start(&project, &root, &label, started, Some(id));
+        Ok(None)
     }
 
-    /// Keeps polling after a start, or tells the user why it failed.
-    fn after_start(&self, project: &Project, root: &str, label: &str, started: Result<(), Error>, retry: Option<&str>) {
-        match started {
-            Ok(()) => {
-                let _ = host::schedule(&poll_timer_id(root), POLL_MS);
-            }
-            Err(error) => {
-                let provider = provider(ProviderId::Cloudflare);
-                let failure = classify(&error, provider.program());
-                send(project, &notify::failed(label, &failure.message, retry, &failure.fixes, provider));
-            }
+    /// Keeps polling after a start, or tells the user why it failed. `retry` is the tunnel
+    /// to offer again when the start itself was refused.
+    fn after_start(
+        &mut self,
+        project: &Project,
+        root: &str,
+        label: &str,
+        started: Result<String, Error>,
+        retry: Option<&str>,
+    ) {
+        let mut retry = retry.map(String::from);
+        let scheduled = started.and_then(|id| {
+            host::schedule(&poll_timer_id(root), POLL_MS).inspect_err(|_| {
+                // Nothing would poll it: stop it, and offer to start it again.
+                self.supervisor.stop(&id);
+                retry = Some(id);
+            })
+        });
+        if let Err(error) = scheduled {
+            let provider = provider(ProviderId::Cloudflare);
+            let failure = classify(&error, provider.program());
+            send(project, &notify::failed(label, &failure.message, retry.as_deref(), &failure.fixes, provider));
         }
     }
 

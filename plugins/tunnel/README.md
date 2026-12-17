@@ -32,7 +32,7 @@ Limits
 
 - At most 8 tunnels run at once across all projects (the host's limit on a plugin's processes).
 - Quick tunnels have no uptime guarantee, allow 200 in-flight requests (then 429) and do not support Server-Sent Events. The URL is new on every start.
-- Tunnels live as long as the plugin is loaded. The plugin polls them once a second, which also keeps the host from unloading it as idle; the host may change that.
+- Tunnels live as long as the plugin is loaded. The 1 s poll is a plugin call, which in host v0.1.59 counts as use, so the 5-minute idle reclaim does not stop running tunnels. The lifecycle docs say timers don't keep a plugin alive, so this may change (an explicit keep-alive has been requested upstream). A reclaim would end the tunnels.
 - The host stops a plugin's processes without warning cloudflared first, which it handles fine.
 
 Permissions
@@ -41,8 +41,8 @@ Permissions
 | Capability | Why |
 |---|---|
 | `project.read` | Finds the project's root folder to run tunnels from and to stop them when the project closes. |
-| `storage` | Remembers the last port you shared. |
-| `clipboard` | Copies a tunnel's public URL on request. |
+| `storage` | Remembers the last port you shared (per project). |
+| `clipboard` | Copies a tunnel's public link when it's ready and from Copy Link. |
 | `events` | Stops a project's tunnels when the project closes. |
 | `process:cloudflared` (optional, high risk) | Runs cloudflared to open a quick tunnel to your local port. |
 | `fs.read:` cloudflared config folders (optional) | Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves. |

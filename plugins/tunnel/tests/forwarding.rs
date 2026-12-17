@@ -109,3 +109,33 @@ fn ingress_config_triggers_a_warning() {
     assert!(warnings[0].notification.body.starts_with("/etc/cloudflared/config.yml has ingress rules"));
     assert_eq!(ide.host.timers().len(), 1);
 }
+
+fn last_targets(ide: &Ide) -> Vec<String> {
+    ide.host.storage().into_iter().filter(|(k, _)| k.starts_with("last-target:")).map(|(_, v)| v).collect()
+}
+
+#[test]
+fn the_last_target_is_remembered_per_project() {
+    let mut ide = Ide::new();
+    ide.forward(" 5173 ").unwrap();
+    assert_eq!(last_targets(&ide), ["5173"]);
+    ide.forward("3000").unwrap();
+    assert_eq!(last_targets(&ide), ["3000"]);
+    ide.host.set_project_root(Some("/other"));
+    ide.forward("8080").unwrap();
+    let mut all = last_targets(&ide);
+    all.sort();
+    assert_eq!(all, ["3000", "8080"]);
+}
+
+#[test]
+fn a_refused_start_or_bad_input_remembers_nothing() {
+    let mut ide =
+        Ide::with_capabilities(&["project.read", "storage", "clipboard", "events", "fs.read:/etc/cloudflared"]);
+    ide.host.add_external_file("/etc/cloudflared/config.yml", "ingress:\n  - service: x\n");
+    let _ = ide.forward("abc");
+    ide.forward("5173").unwrap();
+    assert!(last_targets(&ide).is_empty());
+    // The config warning is for tunnels that started.
+    assert!(ide.notifications().iter().all(|n| n.notification.level == NotificationLevel::Error));
+}
