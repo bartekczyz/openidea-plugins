@@ -53,7 +53,8 @@ impl Tunnel {
     /// A tunnel never exits successfully on its own, so any exit is a failure.
     pub fn on_exit(&mut self, code: i32) -> bool {
         let last = self.output.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty());
-        let reason = messages::exited(self.program(), code, last);
+        let last = last.map(shorten);
+        let reason = messages::exited(self.program(), code, last.as_deref());
         self.fail(reason)
     }
 
@@ -99,6 +100,16 @@ impl Tunnel {
 
     fn program(&self) -> &'static str {
         provider(self.provider).program()
+    }
+}
+
+/// The longest output line quoted in an error.
+const MAX_QUOTED_CHARS: usize = 200;
+
+fn shorten(line: &str) -> String {
+    match line.char_indices().nth(MAX_QUOTED_CHARS) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line.to_string(),
     }
 }
 
@@ -156,6 +167,19 @@ mod tests {
         t.push_output("");
         assert!(t.on_exit(1));
         assert_eq!(t.error.as_deref(), Some("cloudflared exited with code 1: port in use"));
+    }
+
+    #[test]
+    fn exit_quotes_at_most_200_chars() {
+        let mut t = tunnel(Status::Starting);
+        t.push_output(&"é".repeat(300));
+        t.on_exit(1);
+        assert_eq!(t.error, Some(format!("cloudflared exited with code 1: {}...", "é".repeat(200))));
+
+        let mut t = tunnel(Status::Starting);
+        t.push_output(&"x".repeat(200));
+        t.on_exit(1);
+        assert_eq!(t.error, Some(format!("cloudflared exited with code 1: {}", "x".repeat(200))));
     }
 
     #[test]

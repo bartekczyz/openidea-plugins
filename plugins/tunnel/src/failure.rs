@@ -30,7 +30,11 @@ pub fn classify(error: &Error, program: &str) -> Failure {
             Failure::new(messages::not_found(program), &[Fix::Install, Fix::OpenPermissions])
         }
         // The host's text, or the supervisor's own refusal.
-        Error::Invalid(m) if m.contains("too many processes") || m == messages::TOO_MANY => {
+        Error::Invalid(m)
+            if m.contains("too many processes")
+                || m.contains("processes may run at once")
+                || m == messages::TOO_MANY =>
+        {
             Failure::new(messages::TOO_MANY.into(), &[])
         }
         other => Failure::new(other.to_string(), &[]),
@@ -70,6 +74,12 @@ mod tests {
     #[test]
     fn too_many_from_host() {
         let e = Error::Invalid("too many processes (8)".into());
+        assert_eq!(classify(&e, PROGRAM), Failure { message: messages::TOO_MANY.into(), fixes: vec![] });
+    }
+
+    #[test]
+    fn too_many_from_the_real_host() {
+        let e = Error::Invalid("at most 8 processes may run at once: release one first".into());
         assert_eq!(classify(&e, PROGRAM), Failure { message: messages::TOO_MANY.into(), fixes: vec![] });
     }
 

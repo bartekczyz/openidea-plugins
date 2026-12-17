@@ -44,8 +44,13 @@ impl Supervisor {
         self.children.len()
     }
 
-    pub fn has_running(&self, project: &str) -> bool {
-        !self.running_ids(project).is_empty()
+    /// At the host's limit: no new child may start.
+    pub fn is_full(&self) -> bool {
+        self.running_count() >= MAX_RUNNING
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.children.contains_key(id)
     }
 
     /// Starts a tunnel through `spawn`, which receives the provider's command.
@@ -58,7 +63,7 @@ impl Supervisor {
         now_ms: u64,
         spawn: impl FnOnce(&Command) -> Result<Box<dyn TunnelProcess>, Error>,
     ) -> Result<String, Error> {
-        if self.running_count() >= MAX_RUNNING {
+        if self.is_full() {
             return Err(Error::Invalid(messages::TOO_MANY.into()));
         }
         let process = spawn(&provider(provider_id).command(&target))?;
@@ -100,8 +105,14 @@ impl Supervisor {
         Ok(new_id)
     }
 
-    /// Reads the output of a project's children and moves their tunnels along.
-    pub fn tick(&mut self, project: &str, now_ms: u64) -> Vec<Change> {
+    /// Reads the output of one tunnel's child and moves the tunnel along.
+    pub fn tick_tunnel(&mut self, id: &str, now_ms: u64) -> Vec<Change> {
+        self.tick_one(id, now_ms)
+    }
+
+    /// Ticks every running tunnel of a project.
+    #[cfg(test)]
+    fn tick(&mut self, project: &str, now_ms: u64) -> Vec<Change> {
         let ids = self.running_ids(project);
         ids.iter().flat_map(|id| self.tick_one(id, now_ms)).collect()
     }
@@ -112,17 +123,11 @@ impl Supervisor {
         self.tunnels.iter_mut().find(|t| t.id == id).is_some_and(Tunnel::stop)
     }
 
-    /// Stops every running tunnel of a project; returns how many.
-    pub fn stop_project(&mut self, project: &str) -> usize {
-        self.running_ids(project).iter().filter(|id| self.stop(id)).count()
-    }
-
-    /// The projects that have a tunnel (running or not).
-    pub fn projects(&self) -> Vec<&str> {
-        let mut roots: Vec<&str> = self.tunnels.iter().map(|t| t.project.as_str()).collect();
-        roots.sort_unstable();
-        roots.dedup();
-        roots
+    /// Stops every running tunnel of a project; returns their ids.
+    pub fn stop_project(&mut self, project: &str) -> Vec<String> {
+        let mut ids = self.running_ids(project);
+        ids.retain(|id| self.stop(id));
+        ids
     }
 
     pub fn tunnel(&self, id: &str) -> Option<&Tunnel> {
@@ -132,6 +137,12 @@ impl Supervisor {
     #[cfg(test)]
     fn tunnels(&self, project: &str) -> impl Iterator<Item = &Tunnel> {
         self.tunnels.iter().filter(move |t| t.project == project)
+    }
+
+    /// The ids of every running tunnel, oldest first.
+    pub fn all_running_ids(&self) -> Vec<String> {
+        let running = |t: &&Tunnel| self.children.contains_key(&t.id);
+        self.tunnels.iter().filter(running).map(|t| t.id.clone()).collect()
     }
 
     fn running_ids(&self, project: &str) -> Vec<String> {
@@ -210,10 +221,12 @@ const MAX_PARTIAL_BYTES: usize = 8 * 1024;
 fn take_lines(partial: &mut String, new: &str, flush: bool) -> Vec<String> {
     partial.push_str(new);
     let mut lines: Vec<String> = Vec::new();
-    while let Some(end) = partial.find('\n') {
-        lines.push(partial[..end].trim_end_matches('\r').to_string());
-        partial.drain(..=end);
+    let mut start = 0;
+    while let Some(end) = partial[start..].find('\n') {
+        lines.push(partial[start..start + end].trim_end_matches('\r').to_string());
+        start += end + 1;
     }
+    partial.drain(..start);
     if (flush || partial.len() > MAX_PARTIAL_BYTES) && !partial.is_empty() {
         lines.push(std::mem::take(partial).trim_end_matches('\r').to_string());
     }
@@ -290,8 +303,8 @@ mod tests {
         let t = sup.tunnel("t1").unwrap();
         assert_eq!((t.status, t.started_at_ms, t.project.as_str()), (Status::Starting, 5, "/p"));
         assert_eq!(sup.running_count(), 2);
-        assert!(sup.has_running("/p"));
-        assert!(!sup.has_running("/other"));
+        assert!(!sup.running_ids("/p").is_empty());
+        assert!(sup.running_ids("/other").is_empty());
     }
 
     #[test]
@@ -463,19 +476,44 @@ mod tests {
     }
 
     #[test]
+    fn tick_tunnel_polls_only_that_tunnel() {
+        let mut sup = Supervisor::default();
+        let (a, ha) = start_in(&mut sup, "/p", vec![chunk("", "", Some(1))], 0);
+        let (b, hb) = start_in(&mut sup, "/p", vec![chunk("", "", Some(1))], 0);
+        assert_eq!(sup.tick_tunnel(&a, 1), vec![Change::Failed { id: a.clone() }]);
+        assert_eq!((ha.polls.get(), hb.polls.get()), (1, 0));
+        assert!(!sup.is_running(&a));
+        assert!(sup.is_running(&b));
+        assert_eq!(sup.tick_tunnel("nope", 1), vec![]);
+        assert_eq!(sup.all_running_ids(), [b]);
+    }
+
+    #[test]
+    fn is_full_at_the_limit() {
+        let mut sup = Supervisor::default();
+        for _ in 0..MAX_RUNNING - 1 {
+            start_in(&mut sup, "/p", vec![], 0);
+        }
+        assert!(!sup.is_full());
+        start_in(&mut sup, "/q", vec![], 0);
+        assert!(sup.is_full());
+        assert_eq!(sup.all_running_ids().len(), MAX_RUNNING);
+    }
+
+    #[test]
     fn stop_project_only_stops_that_project() {
         let mut sup = Supervisor::default();
         let (a, ha) = start_in(&mut sup, "/a", vec![], 0);
         let (a2, _) = start_in(&mut sup, "/a", vec![], 0);
         let (b, hb) = start_in(&mut sup, "/b", vec![], 0);
-        assert_eq!(sup.stop_project("/a"), 2);
+        assert_eq!(sup.stop_project("/a").len(), 2);
         assert!(ha.killed.get());
         assert!(!hb.killed.get());
         assert_eq!(
             (status(&sup, &a), status(&sup, &a2), status(&sup, &b)),
             (Status::Stopped, Status::Stopped, Status::Starting)
         );
-        assert_eq!(sup.stop_project("/a"), 0);
+        assert!(sup.stop_project("/a").is_empty());
     }
 
     #[test]
@@ -537,12 +575,13 @@ mod tests {
     }
 
     #[test]
-    fn lists_projects_once() {
-        let mut sup = Supervisor::default();
-        start_in(&mut sup, "/b", vec![], 0);
-        start_in(&mut sup, "/a", vec![], 0);
-        start_in(&mut sup, "/b", vec![], 0);
-        assert_eq!(sup.projects(), ["/a", "/b"]);
+    fn take_lines_splits_many_lines_at_once() {
+        let mut partial = String::from("0");
+        let text: String = (1..=1000).map(|i| format!("{i}\r\n")).collect::<String>() + "tail";
+        let lines = take_lines(&mut partial, &text, false);
+        assert_eq!(lines.len(), 1000);
+        assert_eq!((lines[0].as_str(), lines[1].as_str(), lines[999].as_str()), ("01", "2", "1000"));
+        assert_eq!(partial, "tail");
     }
 
     #[test]

@@ -127,3 +127,78 @@ fn unknown_command_is_an_error() {
     let mut ide = Ide::new();
     assert_eq!(ide.run("nope", None), Err(Error::Failed("unknown command nope".into())));
 }
+
+fn timer_ids(ide: &Ide) -> Vec<String> {
+    ide.host.timers().into_keys().collect()
+}
+
+#[test]
+fn every_tunnel_has_its_own_timer() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    ide.forward("3000").unwrap();
+    let ids = timer_ids(&ide);
+    assert_eq!(ids.len(), 2);
+    assert!(ids[0].ends_with(":t1") && ids[1].ends_with(":t2"), "{ids:?}");
+    assert_eq!(ids[0].split(':').nth(1), ids[1].split(':').nth(1), "same project, same hash");
+
+    // Firing one re-schedules that one only.
+    ide.fire(&ids[0]);
+    assert_eq!(timer_ids(&ide), ids);
+}
+
+#[test]
+fn a_failed_tunnel_does_not_stop_the_polling_of_another() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    ide.advance(20_000);
+    ide.forward("3000").unwrap();
+    let ids = timer_ids(&ide);
+    ide.advance(10_000);
+    ide.fire(&ids[0]);
+    assert_eq!(timer_ids(&ide), [ids[1].clone()]);
+    assert_eq!(ide.errors().len(), 1);
+}
+
+#[test]
+fn stop_all_and_project_close_cancel_every_timer_of_the_project() {
+    let mut ide = Ide::new();
+    ide.forward("5173").unwrap();
+    ide.forward("3000").unwrap();
+    ide.run("stop-all", None).unwrap();
+    assert!(ide.host.timers().is_empty());
+
+    ide.forward("5173").unwrap();
+    ide.forward("3000").unwrap();
+    ide.host.set_project_root(Some("/other"));
+    ide.forward("8080").unwrap();
+    ide.deliver(Event::ProjectClosed(ROOT.into()));
+    let left = timer_ids(&ide);
+    assert_eq!(left.len(), 1);
+    assert!(left[0].ends_with(":t5"), "{left:?}");
+}
+
+#[test]
+fn a_timer_of_an_unknown_tunnel_is_ignored() {
+    let mut ide = Ide::new();
+    ide.deliver(Event::Timer("poll:0000000000000000:t9".into()));
+    assert!(ide.host.timers().is_empty());
+    assert!(ide.notifications().is_empty());
+}
+
+#[test]
+fn a_full_house_is_reaped_before_refusing() {
+    let mut ide = Ide::new();
+    for port in 3000..3008 {
+        ide.forward(&port.to_string()).unwrap();
+    }
+    // None printed a URL: they all time out when polled.
+    ide.advance(30_000);
+    assert_eq!(ide.forward("4000"), Ok(None));
+    let titles: Vec<String> = ide.errors().into_iter().map(|n| n.notification.title).collect();
+    assert_eq!(titles.len(), 8, "{titles:?}");
+    assert!(titles.iter().all(|t| t.starts_with("Couldn't share localhost:30")));
+    let left = timer_ids(&ide);
+    assert_eq!(left.len(), 1, "only the new tunnel is polled: {left:?}");
+    assert!(left[0].ends_with(":t9"));
+}

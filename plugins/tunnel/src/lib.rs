@@ -17,7 +17,7 @@ use crate::host_child::HostChild;
 use crate::notify::Message;
 use crate::provider::{ProviderId, provider};
 use crate::supervisor::{Change, Supervisor, TunnelProcess};
-use crate::timer::{is_poll_timer, poll_timer_id, root_hash};
+use crate::timer::{is_poll_timer, poll_timer_id, root_hash, timer_tunnel};
 use openidea_plugin::host::{self, Command};
 use openidea_plugin::{Context, Error, Event, EventKind, Invocation, Plugin, Project, register_plugin};
 use std::sync::OnceLock;
@@ -62,6 +62,14 @@ fn last_target_key(root: &str) -> String {
     format!("last-target:{}", root_hash(root))
 }
 
+/// Tells the user a share failed; `retry` is the tunnel they can start again.
+fn report_failure(project: Option<&Project>, label: &str, error: &Error, retry: Option<&str>) {
+    let Some(project) = project else { return };
+    let provider = provider(ProviderId::Cloudflare);
+    let failure = classify(error, provider.program());
+    send(project, &notify::failed(label, &failure.message, retry, &failure.fixes, provider));
+}
+
 fn window_project(ctx: &Invocation) -> Result<(Project, String), Error> {
     let project = ctx.project().ok_or_else(|| Error::Invalid(messages::NO_PROJECT.into()))?;
     let root = project.root()?;
@@ -89,6 +97,7 @@ impl TunnelPlugin {
         let last = host::storage::get(&key).ok().flatten();
         let input = host::input(messages::TARGET_PROMPT, last.as_deref())?.ok_or(Error::Cancelled)?;
         let target = target::parse(&input).map_err(Error::Invalid)?;
+        self.reap_at_limit(ctx);
         let now = (self.clock)();
         let started = self
             .supervisor
@@ -108,14 +117,25 @@ impl TunnelPlugin {
         }
         let (root, label) = (tunnel.project.clone(), tunnel.target.label());
         let project = project_for(&root, ctx).ok_or_else(|| Error::NotFound(messages::NO_TUNNEL.into()))?;
+        self.reap_at_limit(ctx);
         let now = (self.clock)();
         let started = self.supervisor.retry(id, now, |command| spawn(&project, command));
         self.after_start(&project, &root, &label, started, Some(id));
         Ok(None)
     }
 
-    /// Keeps polling after a start, or tells the user why it failed. `retry` is the tunnel
-    /// to offer again when the start itself was refused.
+    /// Children the host already killed (a closed window) still count against the limit
+    /// until they are polled: poll them all before refusing a start.
+    fn reap_at_limit(&mut self, ctx: &Invocation) {
+        if self.supervisor.is_full() {
+            for id in self.supervisor.all_running_ids() {
+                self.poll_tunnel(&id, ctx);
+            }
+        }
+    }
+
+    /// Keeps polling a started tunnel, or tells the user why it failed. `retry` is the
+    /// tunnel to offer again when the start itself was refused.
     fn after_start(
         &mut self,
         project: &Project,
@@ -124,26 +144,34 @@ impl TunnelPlugin {
         started: Result<String, Error>,
         retry: Option<&str>,
     ) {
-        let mut retry = retry.map(String::from);
-        let scheduled = started.and_then(|id| {
-            host::schedule(&poll_timer_id(root), POLL_MS).inspect_err(|_| {
-                // Nothing would poll it: stop it, and offer to start it again.
-                self.supervisor.stop(&id);
-                retry = Some(id);
-            })
-        });
-        if let Err(error) = scheduled {
-            let provider = provider(ProviderId::Cloudflare);
-            let failure = classify(&error, provider.program());
-            send(project, &notify::failed(label, &failure.message, retry.as_deref(), &failure.fixes, provider));
+        match started {
+            Ok(id) => self.schedule_poll(Some(project), root, &id),
+            Err(error) => report_failure(Some(project), label, &error, retry),
+        }
+    }
+
+    /// Schedules the tunnel's next poll. Without a timer nothing would poll it, so a
+    /// failure stops the tunnel.
+    fn schedule_poll(&mut self, project: Option<&Project>, root: &str, id: &str) {
+        if let Err(error) = host::schedule(&poll_timer_id(root, id), POLL_MS) {
+            self.supervisor.stop(id);
+            let label = self.supervisor.tunnel(id).map(|t| t.target.label()).unwrap_or_default();
+            report_failure(project, &label, &error, Some(id));
         }
     }
 
     fn stop_all(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
         let (_, root) = window_project(ctx)?;
-        let stopped = self.supervisor.stop_project(&root);
-        host::cancel_schedule(&poll_timer_id(&root));
-        Ok(Some(messages::stopped(stopped)))
+        Ok(Some(messages::stopped(self.stop_project(&root))))
+    }
+
+    /// Stops a project's tunnels and cancels their timers; returns how many.
+    fn stop_project(&mut self, root: &str) -> usize {
+        let stopped = self.supervisor.stop_project(root);
+        for id in &stopped {
+            host::cancel_schedule(&poll_timer_id(root, id));
+        }
+        stopped.len()
     }
 
     fn url_of(&self, id: Option<&str>) -> Result<String, Error> {
@@ -152,32 +180,38 @@ impl TunnelPlugin {
     }
 
     fn on_poll(&mut self, timer: &str, ctx: &Invocation) {
-        let Some(root) = self.supervisor.projects().into_iter().find(|r| poll_timer_id(r) == timer).map(String::from)
-        else {
-            return;
-        };
-        let changes = self.supervisor.tick(&root, (self.clock)());
-        if let Some(project) = project_for(&root, ctx) {
-            for change in &changes {
-                self.announce(&project, change);
-            }
+        let Some(id) = timer_tunnel(timer).map(String::from) else { return };
+        let Some(root) = self.supervisor.tunnel(&id).map(|t| t.project.clone()) else { return };
+        if self.poll_tunnel(&id, ctx) {
+            self.schedule_poll(project_for(&root, ctx).as_ref(), &root, &id);
         }
-        if self.supervisor.has_running(&root) {
-            let _ = host::schedule(timer, POLL_MS);
-        } else {
-            host::cancel_schedule(timer);
+    }
+
+    /// Reads a tunnel's child and announces what changed. Whether it still runs; when it
+    /// does not, its timer is cancelled.
+    fn poll_tunnel(&mut self, id: &str, ctx: &Invocation) -> bool {
+        let changes = self.supervisor.tick_tunnel(id, (self.clock)());
+        for change in &changes {
+            self.announce(change, ctx);
         }
+        let running = self.supervisor.is_running(id);
+        if !running && let Some(tunnel) = self.supervisor.tunnel(id) {
+            host::cancel_schedule(&poll_timer_id(&tunnel.project, id));
+        }
+        running
     }
 
     fn on_project_closed(&mut self, root: &str) {
-        self.supervisor.stop_project(root);
-        host::cancel_schedule(&poll_timer_id(root));
+        self.stop_project(root);
     }
 
-    fn announce(&self, project: &Project, change: &Change) {
+    fn announce(&self, change: &Change, ctx: &Invocation) {
+        let (Change::Live { id } | Change::Failed { id }) = change;
+        let Some(tunnel) = self.supervisor.tunnel(id) else { return };
+        let Some(project) = project_for(&tunnel.project, ctx) else { return };
         match change {
-            Change::Live { id } => self.announce_live(project, id),
-            Change::Failed { id } => self.announce_failed(project, id),
+            Change::Live { id } => self.announce_live(&project, id),
+            Change::Failed { id } => self.announce_failed(&project, id),
         }
     }
 
