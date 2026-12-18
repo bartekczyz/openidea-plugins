@@ -19,8 +19,9 @@
     cancel: byId("forward-cancel"),
     error: byId("add-error"),
     note: byId("provider-note"),
-    detected: byId("detected"),
-    chips: byId("detected-chips"),
+    suggestPopup: byId("suggest-popup"),
+    suggest: byId("suggest"),
+    suggestMore: byId("suggest-more"),
     unavailable: byId("unavailable"),
     list: byId("list"),
     empty: byId("empty"),
@@ -123,6 +124,24 @@
   let shownOutput = null;
 
   /**
+   * Whether the user asked for the port suggestions (focus or typing in the target field);
+   * they show only while the form is open, the detect reply has come and some match.
+   */
+  let suggestOpen = false;
+
+  /**
+   * True from opening the form until the next `state` (the `detect` reply), so suggestions
+   * from an older detection do not flash.
+   */
+  let detectPending = false;
+
+  /**
+   * Port of the active (highlighted) suggestion, null for none; kept by port so state
+   * updates do not move it.
+   */
+  let activePort = null;
+
+  /**
    * Sends a JSON message to the plugin's code.
    */
   function send(message) {
@@ -207,6 +226,7 @@
         return;
       }
       received = true;
+      detectPending = false;
       stateSeq += 1;
       state = {
         tunnels: Array.isArray(message.tunnels) ? message.tunnels : [],
@@ -228,6 +248,8 @@
         renderFormButtons();
         els.target.focus();
         els.target.select();
+        // The list would cover the error.
+        closeSuggest();
       }
     } else if (message.op === "update-result") {
       onUpdateResult(message);
@@ -269,7 +291,7 @@
 
     renderToolbar();
     renderProviders();
-    renderChips();
+    renderSuggest();
     renderTable();
     renderEditor();
 
@@ -285,9 +307,6 @@
     const target = document.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
     if (target) {
       target.focus();
-    } else if (focusKey.startsWith("chip:")) {
-      // The focused chip's port is gone: keep focus in the form.
-      els.target.focus();
     } else if (focusKey.startsWith("row:") || focusKey.startsWith("act:")) {
       // The focused control is gone (row removed or action changed): keep focus in the table.
       const row = (selectedId && rowById(selectedId)) || dataRows()[0];
@@ -374,35 +393,180 @@
   }
 
   /**
-   * Renders the "Listening now" chips; only while the form is open and the list is not empty.
+   * A listening port's folder label; "" when the folder is unknown.
    */
-  function renderChips() {
-    const chips = els.form.hidden ? [] : state.detected.map(renderChip);
-    els.detected.hidden = chips.length === 0;
-    els.chips.replaceChildren(...chips);
+  function labelOf(item) {
+    return typeof item.label === "string" ? item.label : "";
   }
 
   /**
-   * Creates one chip: a button that fills the target field with the port.
+   * The ports suggested for the target field's text, in the plugin's order: with no text,
+   * those not hidden; else every port whose number starts with the text or whose process or
+   * label contains it (case-insensitive). None while the list is closed or detection pends.
    */
-  function renderChip(item) {
-    const port = String(item.port);
-    const chip = el(
-      "button",
-      {
-        type: "button",
-        class: "chip",
-        title: `Forward port ${port} (${item.process})`,
-        dataset: { focusKey: `chip:${port}` },
-      },
-      [el("span", { class: "mono", text: port }), el("span", { class: "chip-process", text: item.process })],
+  function shownSuggestions() {
+    if (els.form.hidden || !suggestOpen || detectPending) {
+      return [];
+    }
+    const query = els.target.value.trim().toLowerCase();
+    if (!query) {
+      return state.detected.filter((item) => !item.hidden);
+    }
+    return state.detected.filter(
+      (item) =>
+        String(item.port).startsWith(query) ||
+        item.process.toLowerCase().includes(query) ||
+        labelOf(item).toLowerCase().includes(query),
     );
-    chip.addEventListener("click", () => {
-      els.target.value = port;
-      els.error.textContent = "";
-      els.target.focus();
-    });
-    return chip;
+  }
+
+  /**
+   * Element id of a port's suggestion.
+   */
+  function optionId(port) {
+    return `suggest-${port}`;
+  }
+
+  /**
+   * Creates one suggestion: port, process, folder label and a "this project" pill.
+   */
+  function suggestOption(item) {
+    const port = String(item.port);
+    const label = labelOf(item);
+    const parts = [
+      el("span", { class: "suggest-port mono", text: port }),
+      el("span", { class: "suggest-process", text: item.process }),
+    ];
+    if (label) {
+      parts.push(el("span", { class: "suggest-label", text: label, title: label }));
+    }
+    if (item.inProject === true) {
+      parts.push(el("span", { class: "pill", text: "this project" }));
+    }
+    return el("li", { id: optionId(item.port), role: "option", "aria-selected": "false", dataset: { port } }, parts);
+  }
+
+  /**
+   * Shows the matching suggestions under the target field (options rebuilt only when they
+   * change, so state updates keep the list's scroll and the active option), or hides them.
+   */
+  function renderSuggest() {
+    const items = shownSuggestions();
+    if (!items.some((item) => item.port === activePort)) {
+      activePort = null;
+    }
+    const open = items.length > 0;
+    const key = JSON.stringify(items);
+    if (els.suggest.dataset.options !== key) {
+      els.suggest.replaceChildren(...items.map(suggestOption));
+      els.suggest.dataset.options = key;
+    }
+    const hiddenCount = state.detected.filter((item) => item.hidden).length;
+    const searchAll = !els.target.value.trim() && hiddenCount > 0;
+    els.suggestMore.textContent = searchAll ? `Type to search all ${state.detected.length}` : "";
+    els.suggestPopup.hidden = !open;
+    els.target.setAttribute("aria-expanded", String(open));
+
+    for (const option of els.suggest.children) {
+      option.setAttribute("aria-selected", String(Number(option.dataset.port) === activePort));
+    }
+    if (activePort === null) {
+      els.target.removeAttribute("aria-activedescendant");
+    } else {
+      els.target.setAttribute("aria-activedescendant", optionId(activePort));
+    }
+    if (open) {
+      placeSuggest();
+    }
+  }
+
+  /**
+   * Fits the suggestion popup into the window below the field, so it is never cut off.
+   */
+  function placeSuggest() {
+    const field = els.target.getBoundingClientRect();
+    const margin = 8;
+    els.suggestPopup.style.maxHeight = `${Math.max(0, window.innerHeight - field.bottom - margin)}px`;
+    els.suggestPopup.style.maxWidth = `${Math.max(0, window.innerWidth - field.left - margin)}px`;
+  }
+
+  /**
+   * Opens or closes the suggestions; closing drops the active option.
+   */
+  function setSuggestOpen(open) {
+    suggestOpen = open;
+    if (!open) {
+      activePort = null;
+    }
+    renderSuggest();
+  }
+
+  /**
+   * Closes the suggestions.
+   */
+  function closeSuggest() {
+    setSuggestOpen(false);
+  }
+
+  /**
+   * Fills the target field with a suggested port and closes the list.
+   */
+  function pick(port) {
+    els.target.value = String(port);
+    els.error.textContent = "";
+    closeSuggest();
+  }
+
+  /**
+   * Moves the active suggestion by `step` (wrapping), opening the list first when closed.
+   */
+  function moveActive(step) {
+    suggestOpen = true;
+    const items = shownSuggestions();
+    if (items.length === 0) {
+      renderSuggest();
+      return;
+    }
+    const index = items.findIndex((item) => item.port === activePort);
+    const next = index < 0 ? (step > 0 ? 0 : items.length - 1) : (index + step + items.length) % items.length;
+    activePort = items[next].port;
+    renderSuggest();
+    keepInView(byId(optionId(activePort)));
+  }
+
+  /**
+   * Scrolls the list (only it: `scrollIntoView` would also scroll the IDE around this frame)
+   * so an option shows.
+   */
+  function keepInView(option) {
+    const list = els.suggest;
+    if (option.offsetTop < list.scrollTop) {
+      list.scrollTop = option.offsetTop;
+    } else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+    }
+  }
+
+  /**
+   * Target field keys while suggesting: arrows move, Enter on an active option picks it
+   * (else the form submits), Escape closes an open list (the next one closes the form),
+   * Tab closes.
+   */
+  function onTargetKeydown(event) {
+    const listShown = !els.suggestPopup.hidden;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveActive(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Enter" && listShown && activePort !== null) {
+      event.preventDefault();
+      pick(activePort);
+    } else if (event.key === "Escape" && listShown) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSuggest();
+    } else if (event.key === "Tab") {
+      closeSuggest();
+    }
   }
 
   /**
@@ -1007,9 +1171,11 @@
   function openForm() {
     els.form.hidden = false;
     els.error.textContent = "";
-    send({ op: "snapshot" });
+    detectPending = true;
+    // Detect first: the first `state` after opening (which ends `detectPending`) then
+    // carries fresh ports, not the ones found before.
     send({ op: "detect" });
-    renderChips();
+    send({ op: "snapshot" });
     els.target.focus();
     els.target.select();
   }
@@ -1020,7 +1186,7 @@
   function closeForm() {
     const hadFocus = els.form.contains(document.activeElement);
     els.form.hidden = true;
-    renderChips();
+    closeSuggest();
     els.error.textContent = "";
     els.target.value = "";
     pendingAdd = false;
@@ -1073,16 +1239,35 @@
     if (!target) {
       els.error.textContent = "Enter a port or URL.";
       els.target.focus();
+      closeSuggest();
       return;
     }
     if (pendingAdd || !els.provider.value) {
       return;
     }
     els.error.textContent = "";
+    closeSuggest();
     pendingAdd = true;
     renderFormButtons();
     send({ op: "add", target, provider: els.provider.value });
   });
+
+  els.target.addEventListener("focus", () => setSuggestOpen(true));
+  els.target.addEventListener("blur", closeSuggest);
+  els.target.addEventListener("input", () => {
+    activePort = null;
+    setSuggestOpen(true);
+  });
+  els.target.addEventListener("keydown", onTargetKeydown);
+  // Keeps focus in the field: a press on the list would blur it and close the list.
+  els.suggestPopup.addEventListener("mousedown", (event) => event.preventDefault());
+  els.suggest.addEventListener("click", (event) => {
+    const option = event.target.closest("[role=option]");
+    if (option) {
+      pick(Number(option.dataset.port));
+    }
+  });
+  window.addEventListener("resize", renderSuggest);
 
   els.form.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {

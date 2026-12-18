@@ -166,6 +166,115 @@ a:hover {
   color: var(--openidea-fg-muted);
 }
 
+/* Port suggestions: a popup under the target field, over the list below the form. */
+
+.combo {
+  position: relative;
+}
+
+.suggest-popup {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 100%;
+  width: 30em;
+  border: 1px solid var(--openidea-border);
+  border-radius: 4px;
+  background: var(--openidea-bg-elevated);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 25%);
+  overflow: hidden;
+}
+
+.suggest {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  /* About 8 rows. */
+  max-height: calc(8 * 1.9em);
+  margin: 0;
+  padding: 2px 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.suggest [role="option"] {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 8px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.suggest [role="option"]:hover {
+  background: var(--openidea-bg-hover);
+}
+
+.suggest [role="option"][aria-selected="true"] {
+  background: var(--openidea-bg-selected);
+}
+
+.suggest-port {
+  flex: none;
+  min-width: 5ch;
+}
+
+.suggest-process {
+  flex: none;
+  font-weight: 600;
+}
+
+.suggest-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--openidea-fg-muted);
+}
+
+.pill {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--openidea-border);
+  border-radius: 999px;
+  color: var(--openidea-fg-muted);
+  font-size: 0.85em;
+}
+
+.suggest-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 3px 8px;
+  border-top: 1px solid var(--openidea-border);
+  color: var(--openidea-fg-muted);
+  font-size: 0.9em;
+}
+
+.unavailable {
+  margin: 4px 0 0;
+}
+
+.forward-form p:empty {
+  display: none;
+}
+
+.error {
+  color: var(--openidea-danger);
+}
+
+.note {
+  color: var(--openidea-fg-muted);
+}
+
 .detected {
   display: flex;
   flex-wrap: wrap;

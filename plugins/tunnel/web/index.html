@@ -15,7 +15,13 @@
     <form id="forward-form" class="forward-form" hidden novalidate>
       <div class="form-row">
         <label for="target">Port or URL</label>
-        <input id="target" name="target" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="5173" aria-describedby="add-error" />
+        <div class="combo">
+          <input id="target" name="target" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="5173" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list" aria-describedby="add-error" />
+          <div id="suggest-popup" class="suggest-popup" hidden>
+            <ul id="suggest" class="suggest" role="listbox" aria-label="Listening ports"></ul>
+            <div class="suggest-footer"><span>This project first, then newest</span><span id="suggest-more"></span></div>
+          </div>
+        </div>
         <label for="provider">Provider</label>
         <select id="provider" name="provider"></select>
         <button type="submit" id="forward-submit" class="primary">Forward</button>
@@ -23,7 +29,6 @@
       </div>
       <p id="add-error" class="error" role="alert"></p>
       <p id="provider-note" class="note"></p>
-      <div id="detected" class="detected" hidden><span class="detected-label">Listening now</span><div id="detected-chips" class="chips"></div></div>
       <ul id="unavailable" class="unavailable"></ul>
     </form>
 
