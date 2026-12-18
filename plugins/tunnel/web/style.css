@@ -103,6 +103,15 @@ button.primary:hover:not(:disabled) {
   filter: brightness(1.1);
 }
 
+button.danger {
+  border-color: var(--openidea-danger);
+  color: var(--openidea-danger);
+}
+
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--openidea-danger) 14%, transparent);
+}
+
 .link-button {
   padding: 0;
   border: none;
@@ -332,6 +341,12 @@ a:hover {
   color: var(--openidea-fg-muted);
 }
 
+.suggest-uptime {
+  flex: none;
+  color: var(--openidea-fg-muted);
+  white-space: nowrap;
+}
+
 .pill {
   flex: none;
   margin-left: auto;
@@ -509,7 +524,7 @@ a:hover {
 }
 
 .name-inner,
-.address {
+.visibility {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -582,14 +597,23 @@ a:hover {
   container: editor / inline-size;
 }
 
-.editor-grid {
+/* Two columns: the fields on the left, the options, messages, output and Remove on the right. */
+.editor-columns {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 6px 16px;
+}
+
+.editor-main,
+.editor-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 @container editor (max-width: 34em) {
-  .editor-grid {
+  .editor-columns {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -630,8 +654,8 @@ a:hover {
 
 .checks {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .check {
