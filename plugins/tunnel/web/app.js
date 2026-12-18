@@ -26,6 +26,11 @@
     list: byId("list"),
     empty: byId("empty"),
     emptyForward: byId("empty-forward"),
+    emptyProviders: byId("empty-providers"),
+    aboutOpen: byId("about-open"),
+    about: byId("about"),
+    aboutProviders: byId("about-providers"),
+    aboutVisibilities: byId("about-visibilities"),
     table: byId("tunnels"),
     rows: byId("rows"),
   };
@@ -58,6 +63,12 @@
     name: { input: editor.name, error: byId("d-name-error") },
     target: { input: editor.target, error: byId("d-target-error") },
   };
+
+  /**
+   * What a tunnel is: the empty state and the About popover both start with it.
+   */
+  const INTRO =
+    "A tunnel gives a port on this machine, like your dev server on 5173, an HTTPS address others can open: a teammate, a webhook, your phone.";
 
   const STATUS_TEXT = { starting: "Starting", live: "Live", failed: "Failed", stopped: "Stopped" };
 
@@ -293,6 +304,7 @@
     renderProviders();
     renderSuggest();
     renderTable();
+    renderExplainers();
     renderEditor();
 
     if (inEditor && editor.row.hidden) {
@@ -662,11 +674,12 @@
   }
 
   /**
-   * Visibility icons by `visibilityId`: their accessible text and shapes.
+   * Visibilities by `visibilityId`: name, who can open the link, and icon shapes.
    */
   const VISIBILITY_ICONS = {
     public: {
-      label: "Public: anyone with the link",
+      name: "Public",
+      meaning: "anyone with the link",
       shapes: [
         ["circle", { cx: "8", cy: "8", r: "6.25" }],
         ["ellipse", { cx: "8", cy: "8", rx: "2.75", ry: "6.25" }],
@@ -674,14 +687,16 @@
       ],
     },
     private: {
-      label: "Private: only you",
+      name: "Private",
+      meaning: "only you",
       shapes: [
         ["rect", { x: "3.25", y: "7", width: "9.5", height: "6.75", rx: "1.25" }],
         ["path", { d: "M5.5 7V5a2.5 2.5 0 0 1 5 0v2" }],
       ],
     },
     tenant: {
-      label: "Organization: your organization",
+      name: "Organization",
+      meaning: "your organization",
       shapes: [
         ["circle", { cx: "6", cy: "5.5", r: "2.25" }],
         ["path", { d: "M2 13.75c0-2.2 1.8-4 4-4s4 1.8 4 4" }],
@@ -690,7 +705,8 @@
       ],
     },
     tailnet: {
-      label: "Tailnet: your tailnet devices",
+      name: "Tailnet",
+      meaning: "your tailnet devices",
       shapes: [
         ["circle", { cx: "8", cy: "3.5", r: "1.75" }],
         ["circle", { cx: "3.5", cy: "12", r: "1.75" }],
@@ -709,11 +725,71 @@
     if (!icon) {
       return null;
     }
-    const svg = svgIcon(icon.shapes, { class: "visibility-icon", role: "img", "aria-label": icon.label });
+    const label = `${icon.name}: ${icon.meaning}`;
+    const svg = svgIcon(icon.shapes, { class: "visibility-icon", role: "img", "aria-label": label });
     const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = icon.label;
+    title.textContent = label;
     svg.prepend(title);
     return svg;
+  }
+
+  /**
+   * One provider's line, shared by the empty state's cards and the About popover: name and
+   * summary, then (`withNote`) its note; an unavailable one is dimmed with its reason.
+   */
+  function providerItem(provider, withNote) {
+    const name = String(provider.name);
+    const lines = [el("strong", { text: name }), el("span", { text: String(provider.summary || "") })];
+    if (withNote && provider.note) {
+      lines.push(el("span", { class: "provider-note", text: String(provider.note) }));
+    }
+    if (!provider.available) {
+      const reason = provider.reason ? String(provider.reason) : `${name} is unavailable.`;
+      lines.push(el("span", { class: "provider-reason", text: reason }));
+    }
+    return el("li", { class: provider.available ? "provider" : "provider provider-unavailable" }, lines);
+  }
+
+  /**
+   * Fills the provider cards of the empty state and the About popover's lists.
+   */
+  function renderExplainers() {
+    els.emptyProviders.replaceChildren(...state.providers.map((provider) => providerItem(provider, true)));
+    els.aboutProviders.replaceChildren(...state.providers.map((provider) => providerItem(provider, false)));
+    // The About button shows only with tunnels; the empty state explains them otherwise.
+    const hide = state.tunnels.length === 0;
+    const hadFocus = document.activeElement === els.aboutOpen;
+    els.aboutOpen.hidden = hide;
+    if (hide) {
+      closeAbout(false);
+      if (hadFocus) {
+        els.emptyForward.focus();
+      }
+    }
+  }
+
+  /**
+   * Opens or closes the About popover; closing with `restoreFocus` puts focus back on its
+   * button, and focus left inside a popover that closes goes there (or to the empty state).
+   */
+  function setAboutOpen(open, restoreFocus) {
+    const hadFocus = els.about.contains(document.activeElement);
+    els.about.hidden = !open;
+    els.aboutOpen.setAttribute("aria-expanded", String(open));
+    if (open) {
+      els.about.focus();
+    } else if (restoreFocus || hadFocus) {
+      (els.aboutOpen.hidden ? els.emptyForward : els.aboutOpen).focus();
+    }
+  }
+
+  /**
+   * Closes the About popover if it is open.
+   */
+  function closeAbout(restoreFocus) {
+    if (!els.about.hidden) {
+      setAboutOpen(false, restoreFocus);
+    }
   }
 
   /**
@@ -1195,6 +1271,44 @@
       els.forwardOpen.focus();
     }
   }
+
+  for (const node of document.querySelectorAll(".intro")) {
+    node.textContent = INTRO;
+  }
+  els.aboutVisibilities.replaceChildren(
+    ...Object.values(VISIBILITY_ICONS).map((icon) =>
+      el("li", null, [
+        svgIcon(icon.shapes, { class: "visibility-icon", "aria-hidden": "true" }),
+        el("strong", { text: icon.name }),
+        el("span", { text: icon.meaning }),
+      ]),
+    ),
+  );
+  els.aboutOpen.addEventListener("click", () => setAboutOpen(els.about.hidden, true));
+  els.about.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeAbout(true);
+    }
+  });
+  els.aboutOpen.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.about.hidden) {
+      event.preventDefault();
+      closeAbout(true);
+    }
+  });
+  els.about.addEventListener("focusout", (event) => {
+    // Tabbing away closes it; a press on its button toggles it there instead.
+    const next = event.relatedTarget;
+    if (next && !els.about.contains(next) && next !== els.aboutOpen) {
+      closeAbout(false);
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!els.about.contains(event.target) && !els.aboutOpen.contains(event.target)) {
+      closeAbout(false);
+    }
+  });
 
   els.forwardOpen.addEventListener("click", openForm);
   els.emptyForward.addEventListener("click", openForm);

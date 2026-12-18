@@ -6,10 +6,28 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div class="toolbar" role="toolbar" aria-label="Tunnels">
-      <button type="button" id="forward-open" class="primary">Forward a Port</button>
-      <button type="button" id="stop-all" disabled>Stop All</button>
-      <span id="summary" class="summary" aria-live="polite"></span>
+    <div class="top">
+      <div class="toolbar" role="toolbar" aria-label="Tunnels">
+        <button type="button" id="forward-open" class="primary">Forward a Port</button>
+        <button type="button" id="stop-all" disabled>Stop All</button>
+        <span id="summary" class="summary" aria-live="polite"></span>
+        <button type="button" id="about-open" class="icon-button" aria-label="About tunnels" aria-expanded="false" aria-controls="about" hidden>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.25" />
+            <path d="M8 7.25v4" />
+            <circle cx="8" cy="4.9" r="0.4" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="about" class="about" role="dialog" aria-labelledby="about-title" tabindex="-1" hidden>
+        <h2 id="about-title" class="about-title">What are tunnels?</h2>
+        <p class="intro"></p>
+        <h3 class="about-heading">Providers</h3>
+        <ul id="about-providers" class="about-providers"></ul>
+        <h3 class="about-heading">Who can open the link</h3>
+        <ul id="about-visibilities" class="about-visibilities"></ul>
+      </div>
     </div>
 
     <form id="forward-form" class="forward-form" hidden novalidate>
@@ -34,8 +52,15 @@
 
     <div id="list" class="list">
       <div id="empty" class="empty" hidden>
-        <p>No forwarded ports.</p>
-        <button type="button" id="empty-forward" class="link-button">Forward a port to share it with a link</button>
+        <svg class="empty-icon" viewBox="0 0 16 16" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.25" />
+          <ellipse cx="8" cy="8" rx="2.75" ry="6.25" />
+          <path d="M1.75 8h12.5" />
+        </svg>
+        <h2 class="empty-title">Share a local port with a link</h2>
+        <p class="intro"></p>
+        <ul id="empty-providers" class="provider-cards" aria-label="Providers"></ul>
+        <button type="button" id="empty-forward" class="primary">Forward a Port</button>
       </div>
 
       <table id="tunnels" class="tunnels" role="grid" aria-label="Forwarded ports" hidden>

@@ -20,9 +20,14 @@ body {
   overflow: hidden;
 }
 
-.toolbar,
+.top,
 .forward-form {
   flex: none;
+}
+
+/* Holds the toolbar and the About popover, which hangs under the toolbar over the list. */
+.top {
+  position: relative;
 }
 
 [hidden] {
@@ -128,6 +133,84 @@ a:hover {
 .summary {
   margin-left: auto;
   color: var(--openidea-fg-muted);
+}
+
+.icon-button {
+  display: inline-flex;
+  padding: 2px;
+  border-color: transparent;
+  background: none;
+  color: var(--openidea-fg-muted);
+}
+
+.icon-button:hover:not(:disabled),
+.icon-button[aria-expanded="true"] {
+  background: var(--openidea-bg-hover);
+  color: var(--openidea-fg);
+}
+
+/* About popover: under the (i) button at the toolbar's right end. */
+
+.about {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 6px;
+  z-index: 20;
+  box-sizing: border-box;
+  width: min(28em, calc(100vw - 12px));
+  max-height: calc(100vh - 100% - 8px);
+  padding: 8px 12px 10px;
+  overflow-y: auto;
+  border: 1px solid var(--openidea-border);
+  border-radius: 6px;
+  background: var(--openidea-bg-elevated);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 25%);
+}
+
+.about:focus-visible {
+  outline: none;
+}
+
+.about-title {
+  margin: 0 0 4px;
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.about p {
+  margin: 0;
+  color: var(--openidea-fg-muted);
+}
+
+.about-heading {
+  margin: 10px 0 4px;
+  color: var(--openidea-fg-muted);
+  font-size: 0.9em;
+  font-weight: normal;
+}
+
+.about-providers,
+.about-visibilities {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.about-providers strong {
+  margin-right: 6px;
+}
+
+.about-providers .provider-reason {
+  display: block;
+}
+
+.about-visibilities li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Forward form */
@@ -285,21 +368,84 @@ a:hover {
   scroll-padding-top: 2em;
 }
 
-/* Empty state */
+/* Empty state: centered while it fits; auto margins (not centering) keep its top reachable
+   when the list is shorter and scrolls. */
 
 .empty {
   display: flex;
-  flex: 1;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 16px;
+  gap: 6px;
+  margin-block: auto;
+  padding: 12px 16px;
+  text-align: center;
+}
+
+.empty-icon {
+  flex: none;
   color: var(--openidea-fg-muted);
 }
 
-.empty p {
+/* A short bottom tool window keeps the room for the text and cards. */
+@media (max-height: 320px) {
+  .empty-icon {
+    display: none;
+  }
+}
+
+.empty-title {
   margin: 0;
+  font-size: 1.15em;
+  font-weight: 600;
+}
+
+.empty p {
+  max-width: 36em;
+  margin: 0;
+  color: var(--openidea-fg-muted);
+}
+
+.provider-cards {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 62em;
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.provider-cards .provider {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 12em;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 20em;
+  padding: 6px 10px;
+  border: 1px solid var(--openidea-border);
+  border-radius: 6px;
+  background: var(--openidea-bg-elevated);
+}
+
+.provider-note {
+  color: var(--openidea-fg-muted);
+}
+
+.provider-unavailable {
+  color: var(--openidea-fg-muted);
+}
+
+.provider-cards .provider-unavailable {
+  border-style: dashed;
+  background: none;
+}
+
+.provider-reason {
+  color: var(--openidea-warning);
 }
 
 /* Table */
