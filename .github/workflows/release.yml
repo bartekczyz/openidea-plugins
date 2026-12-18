@@ -5,7 +5,7 @@ name: release
 # start no workflow). Running it again for a tag is safe: a package already on the release is
 # reused, never rebuilt (its checksum may be in the registry), an open registry PR is updated
 # and a version the registry already lists is skipped. The REGISTRY_TOKEN secret is checked up
-# front, so a missing or fine-grained token fails before any build work.
+# front, so a missing, fine-grained or under-scoped token fails before any build work.
 on:
   push:
     tags: ["*-v*"]
@@ -56,8 +56,21 @@ jobs:
             echo "::error::$reason"
             exit 1
           fi
+          if ! response=$(gh api -i user 2>/dev/null); then
+            echo "::error::REGISTRY_TOKEN was rejected by GitHub (expired or revoked?). Create a new classic token, see README \"Release secrets\"."
+            exit 1
+          fi
+          if scopes=$(printf '%s\n' "$response" | registry_scopes_header); then
+            if ! reason=$(registry_scopes_problem "$scopes"); then
+              echo "::error::$reason"
+              exit 1
+            fi
+          else
+            echo "::warning::GitHub sent no token scopes, so REGISTRY_TOKEN scopes could not be checked"
+          fi
         env:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GH_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -190,7 +203,7 @@ jobs:
           if [ "$status" != 0 ]; then
             compare=$(registry_compare_url "$REGISTRY" "$fork" "$branch")
             echo "Open the pull request by hand: $compare" >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::gh pr create failed (exit $status). The branch is pushed to $fork; open the pull request by hand at $compare. REGISTRY_TOKEN must be a classic personal access token of ${fork%%/*} with the public_repo scope. After fixing the secret, re-running this workflow for $GITHUB_REF_NAME only opens the pull request."
+            echo "::error::gh pr create failed (exit $status). The branch is pushed to $fork; open the pull request by hand at $compare. REGISTRY_TOKEN must be a classic personal access token of ${fork%%/*} with the public_repo and workflow scopes. After fixing the secret, re-running this workflow for $GITHUB_REF_NAME only opens the pull request."
             exit 1
           fi
           echo "Opened registry pull request: $pr"

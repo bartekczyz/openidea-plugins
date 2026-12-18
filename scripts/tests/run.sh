@@ -77,12 +77,43 @@ assert_status "empty token is a problem" 1 registry_token_problem ""
 assert_eq "empty token reason" "REGISTRY_TOKEN is not set" "$(registry_token_problem "" || true)"
 assert_status "fine-grained token is a problem" 1 registry_token_problem "github_pat_abc"
 case $(registry_token_problem "github_pat_abc" || true) in
-  *"fine-grained"*"public_repo"*) passed=$((passed + 1)) ;;
+  *"fine-grained"*"public_repo and workflow"*) passed=$((passed + 1)) ;;
   *) fail "fine-grained token reason names the fix" ;;
 esac
 assert_status "classic token is fine" 0 registry_token_problem "ghp_abc"
 assert_eq "classic token prints nothing" "" "$(registry_token_problem "ghp_abc")"
 assert_status "unknown prefix is not rejected" 0 registry_token_problem "something-else"
+
+# --- registry_scopes_problem ---
+assert_status "public_repo and workflow is fine" 0 registry_scopes_problem "public_repo, workflow"
+assert_eq "enough scopes print nothing" "" "$(registry_scopes_problem "public_repo, workflow")"
+assert_status "repo and workflow is fine" 0 registry_scopes_problem "repo, workflow"
+assert_status "scope order does not matter" 0 registry_scopes_problem "workflow, public_repo"
+assert_status "missing workflow is a problem" 1 registry_scopes_problem "public_repo"
+case $(registry_scopes_problem "public_repo" || true) in
+  *workflow*) passed=$((passed + 1)) ;;
+  *) fail "missing workflow is named" ;;
+esac
+assert_status "missing public_repo is a problem" 1 registry_scopes_problem "workflow"
+case $(registry_scopes_problem "workflow" || true) in
+  *public_repo*) passed=$((passed + 1)) ;;
+  *) fail "missing public_repo is named" ;;
+esac
+assert_status "no scopes is a problem" 1 registry_scopes_problem ""
+assert_status "repo:status is not repo" 1 registry_scopes_problem "repo:status, workflow"
+assert_status "admin:repo_hook is not repo" 1 registry_scopes_problem "admin:repo_hook, workflow"
+assert_status "public_repo_x is not public_repo" 1 registry_scopes_problem "public_repo_x, workflow"
+
+# --- registry_scopes_header ---
+crlf_response=$'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-Oauth-Scopes: public_repo, workflow\r\nX-Ratelimit-Limit: 5000\r\n\r\n{"login":"x"}\n'
+assert_eq "scopes header is read from CRLF output with any case" "public_repo, workflow" \
+  "$(printf '%s' "$crlf_response" | registry_scopes_header)"
+assert_eq "an empty scopes header is empty" "" \
+  "$(printf 'HTTP/2.0 200 OK\r\nx-oauth-scopes: \r\n\r\n{}\n' | registry_scopes_header)"
+assert_status "a missing scopes header is status 1" 1 \
+  bash -c '. "$1"; printf "HTTP/2.0 200 OK\r\nContent-Type: x\r\n\r\n{}\n" | registry_scopes_header' _ "$scripts/lib/registry.sh"
+assert_status "a header-like body line is ignored" 1 \
+  bash -c '. "$1"; printf "HTTP/2.0 200 OK\r\n\r\nx-oauth-scopes: repo\n" | registry_scopes_header' _ "$scripts/lib/registry.sh"
 
 # --- registry_compare_url ---
 assert_eq "compare url" \

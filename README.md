@@ -177,7 +177,7 @@ Move every plugin, the CLI and CI to a new `l0ng-ai/openidea` release `<tag>` to
 `release.yml` reads two repository secrets:
 
 - `OIPLUGIN_KEY`: publisher private key used by `openidea-plugin pack`.
-- `REGISTRY_TOKEN`: classic personal access token of `bartekczyz` with only the `public_repo` scope. It pushes the branch to `bartekczyz/openidea-plugins-registry` and opens the PR on `l0ng-ai/openidea-plugins`. Fine-grained tokens can't: [GitHub does not let them contribute to public repos the user is not a member of](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations). The release fails early when the secret is empty or fine-grained. Set an expiration and renew before it lapses:
+- `REGISTRY_TOKEN`: classic personal access token of `bartekczyz` with the `public_repo` and `workflow` scopes (`workflow` because the PR branch is cut from upstream `main`, and pushing a branch that carries changed `.github/workflows` files needs it). It pushes the branch to `bartekczyz/openidea-plugins-registry` and opens the PR on `l0ng-ai/openidea-plugins`. Fine-grained tokens can't: [GitHub does not let them contribute to public repos the user is not a member of](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations). The release fails early when the secret is empty, fine-grained, rejected by GitHub or missing a scope. Set an expiration and renew before it lapses:
   ```bash
   gh secret set REGISTRY_TOKEN -R bartekczyz/openidea-plugins
   ```
