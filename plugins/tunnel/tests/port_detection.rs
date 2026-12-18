@@ -11,11 +11,12 @@ use tunnel::messages::TOO_MANY;
 const MACOS: &str = include_str!("fixtures/lsof-macos.txt");
 const MACOS_CWD: &str = include_str!("fixtures/lsof-cwd-macos.txt");
 const LSOF_ARGS: [&str; 5] = ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"];
+const PS_ARGS: [&str; 4] = ["-o", "pid=,etime=", "-p", "970,1278,2028,4101,5120"];
 const CWD_ARGS: [&str; 7] = ["-a", "-p", "970,1278,2028,4101,5120", "-d", "cwd", "-F", "pn"];
 
 /// A port as the page gets it.
 fn port(port: u16, process: &str, folder: Option<&str>, label: &str, in_project: bool, hidden: bool) -> Value {
-    json!({"port": port, "process": process, "folder": folder, "label": label, "inProject": in_project, "hidden": hidden})
+    json!({"port": port, "process": process, "folder": folder, "label": label, "inProject": in_project, "hidden": hidden, "uptime": null})
 }
 
 /// The ports of the macOS fixtures, ranked as the page gets them: the project's node first,
@@ -47,6 +48,38 @@ fn ide_with_lsof() -> Ide {
     let ide = Ide::new();
     ide.host.on_process("lsof", |args, _| printed(if asks_for_cwds(args) { MACOS_CWD } else { MACOS }));
     ide
+}
+
+/// Capabilities of the default IDE plus `process:ps`.
+const WITH_PS: [&str; 9] = [
+    "project.read",
+    "storage",
+    "clipboard",
+    "events",
+    "net:localhost",
+    "net:127.0.0.1",
+    "process:cloudflared",
+    "process:lsof",
+    "process:ps",
+];
+
+/// Elapsed times `ps` prints for the macOS fixture's processes: the java server (5120) has
+/// run longest, the project's node (4101) for 2h 5m, the stable app (1278) for 1 minute.
+const PS_MACOS: &str =
+    "  970       05:00\n 1278       01:00\n 2028       10:00\n 4101    02:05:00\n 5120  2-00:00:00\n";
+
+/// An IDE allowed to run `ps`, whose `lsof` prints the macOS fixtures and `ps` prints `ps_output`.
+fn ide_with_ps(ps_output: Result<ProcessOutput, Error>) -> Ide {
+    let ide = Ide::with_capabilities(&WITH_PS);
+    ide.host.on_process("lsof", |args, _| printed(if asks_for_cwds(args) { MACOS_CWD } else { MACOS }));
+    ide.host.on_process("ps", move |_, _| ps_output.clone());
+    ide
+}
+
+/// The `uptime` of each detected port, in order.
+fn uptimes(ide: &Ide) -> Vec<Value> {
+    let detected = ide.last_state()["detected"].clone();
+    detected.as_array().unwrap().iter().map(|p| p["uptime"].clone()).collect()
 }
 
 /// The ports the page got, in order.
@@ -267,4 +300,42 @@ fn closing_a_project_forgets_its_detected_ports() {
     ide.deliver(Event::ProjectClosed(ROOT.into()));
     ide.send(r#"{"op":"snapshot"}"#).unwrap();
     assert_eq!(ide.last_state()["detected"], json!([]));
+}
+
+#[test]
+fn allowed_ps_adds_uptimes_and_ranks_by_them() {
+    let mut ide = ide_with_ps(printed(PS_MACOS));
+    ide.send(r#"{"op":"detect"}"#).unwrap();
+    // The project's node first, then the shortest running: stable (1m), java (2d), then the hidden ones.
+    assert_eq!(detected_ports(&ide), [5173, 9277, 8080, 55185, 5000, 7000]);
+    assert_eq!(uptimes(&ide), [json!("2h 5m"), json!("1m"), json!("2d"), json!("5m"), json!("10m"), json!("10m")]);
+    let runs = ide.host.process_runs();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[2].program, "ps");
+    assert_eq!(runs[2].args, PS_ARGS);
+    assert_eq!(runs[2].cwd.as_deref(), Some(ROOT));
+}
+
+#[test]
+fn ps_without_the_capability_changes_nothing() {
+    let mut ide = ide_with_lsof();
+    ide.host.on_process("ps", |_, _| printed(PS_MACOS));
+    ide.send(r#"{"op":"detect"}"#).unwrap();
+    assert_eq!(ide.last_state()["detected"], macos_ports());
+    assert!(ide.notifications().is_empty());
+}
+
+#[test]
+fn failing_ps_still_posts_the_ports_without_uptimes() {
+    let mut ide = ide_with_ps(Err(Error::Failed("boom".into())));
+    ide.send(r#"{"op":"detect"}"#).unwrap();
+    assert_eq!(ide.last_state()["detected"], macos_ports());
+    assert!(ide.notifications().is_empty());
+}
+
+#[test]
+fn ps_output_is_used_whatever_the_exit_status() {
+    let mut ide = ide_with_ps(Ok(ProcessOutput { status: Some(1), stdout: PS_MACOS.into(), stderr: "gone".into() }));
+    ide.send(r#"{"op":"detect"}"#).unwrap();
+    assert_eq!(uptimes(&ide)[0], json!("2h 5m"));
 }

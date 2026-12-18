@@ -18,6 +18,7 @@ optional = [
   "process:cloudflared",
   "process:devtunnel",
   "process:lsof",
+  "process:ps",
   "process:tailscale",
   "fs.read:~/.cloudflared",
   "fs.read:~/.cloudflare-warp",
@@ -36,6 +37,7 @@ optional = [
 "process:cloudflared" = "Runs cloudflared to open a quick tunnel to your local port."
 "process:devtunnel" = "Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link."
 "process:lsof" = "Lists the ports your own programs listen on, to suggest them when you forward a port."
+"process:ps" = "Shows how long each suggested port's program has been running, from ps."
 "process:tailscale" = "Runs tailscale serve or funnel to share a port with your tailnet or the internet."
 "fs.read:~/.cloudflared" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."
 "fs.read:~/.cloudflare-warp" = "Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves."

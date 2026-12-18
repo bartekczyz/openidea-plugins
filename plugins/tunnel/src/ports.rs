@@ -1,5 +1,5 @@
 //! Listening TCP ports from `lsof -F pcn`, offered as forward-port suggestions, ranked by
-//! where their process runs (`lsof -d cwd`).
+//! where their process runs (`lsof -d cwd`) and how long it has run (`ps`).
 
 use crate::messages::ENTER_TARGET;
 use crate::target::Target;
@@ -12,6 +12,9 @@ pub(crate) const LSOF: &str = "lsof";
 
 /// Listening TCP sockets, no DNS or service names, fields: pid, command, name.
 pub(crate) const LSOF_ARGS: [&str; 5] = ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"];
+
+/// The `ps` binary.
+pub(crate) const PS: &str = "ps";
 
 /// Process names whose ports are never worth forwarding, compared ignoring case: the IDE
 /// itself and the Claude agent helper listen on local ports of their own.
@@ -38,6 +41,11 @@ pub(crate) struct ListeningPort {
     /// Whether the port is offered only when typed: system daemons and GUI apps (working
     /// directory `/`) and [`HIDDEN_PROCESSES`]. Set by [`rank`].
     pub hidden: bool,
+    /// How long the owning process has run, in seconds, when `ps` could tell.
+    #[serde(skip)]
+    pub elapsed: Option<u64>,
+    /// `elapsed` as shown (`2h 5m`), `None` when unknown. Set by [`rank`].
+    pub uptime: Option<String>,
 }
 
 impl ListeningPort {
@@ -51,6 +59,8 @@ impl ListeningPort {
             label: String::new(),
             in_project: false,
             hidden: false,
+            elapsed: None,
+            uptime: None,
         }
     }
 }
@@ -113,14 +123,86 @@ pub(crate) fn suggestions(ports: &[ListeningPort], forwarded: &[&Target]) -> Vec
 /// Arguments of the `lsof` call that prints the working directory of each of `ports`'
 /// processes; `None` when there are no ports.
 pub(crate) fn cwd_args(ports: &[ListeningPort]) -> Option<Vec<String>> {
+    let pids = pid_list(ports)?;
+    Some(["-a", "-p", &pids, "-d", "cwd", "-F", "pn"].map(String::from).to_vec())
+}
+
+/// Arguments of the `ps` call that prints the elapsed time of each of `ports`' processes;
+/// `None` when there are no ports.
+pub(crate) fn elapsed_args(ports: &[ListeningPort]) -> Option<Vec<String>> {
+    let pids = pid_list(ports)?;
+    Some(["-o", "pid=,etime=", "-p", &pids].map(String::from).to_vec())
+}
+
+/// The processes' ids, sorted, each once, comma-joined; `None` when there are no ports.
+fn pid_list(ports: &[ListeningPort]) -> Option<String> {
     let mut pids: Vec<u32> = ports.iter().map(|p| p.pid).collect();
     pids.sort_unstable();
     pids.dedup();
     if pids.is_empty() {
         return None;
     }
-    let pids = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    Some(["-a", "-p", &pids, "-d", "cwd", "-F", "pn"].map(String::from).to_vec())
+    Some(pids.iter().map(u32::to_string).collect::<Vec<_>>().join(","))
+}
+
+/// Seconds in a minute, hour and day.
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+
+/// A number made only of ASCII digits (no sign, no spaces).
+fn digits(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Seconds of a `ps` elapsed time, `[[dd-]hh:]mm:ss`; `None` when malformed (minutes and
+/// seconds must be below 60, hours are not range-checked).
+fn parse_etime(text: &str) -> Option<u64> {
+    let (days, clock) = match text.trim().split_once('-') {
+        Some((days, clock)) => (digits(days)?, clock),
+        None => (0, text.trim()),
+    };
+    let parts = clock.split(':').map(digits).collect::<Option<Vec<_>>>()?;
+    let (hours, minutes, seconds) = match parts[..] {
+        [minutes, seconds] => (0, minutes, seconds),
+        [hours, minutes, seconds] => (hours, minutes, seconds),
+        _ => return None,
+    };
+    if minutes >= MINUTE || seconds >= MINUTE {
+        return None;
+    }
+    Some(days * DAY + hours * HOUR + minutes * MINUTE + seconds)
+}
+
+/// Parses `ps -o pid=,etime=` output (`<pid> <etime>` per line) into each process's elapsed
+/// seconds, skipping lines that do not parse.
+pub(crate) fn parse_elapsed(output: &str) -> HashMap<u32, u64> {
+    let pair = |line: &str| {
+        let mut words = line.split_whitespace();
+        let (pid, etime) = (words.next()?, words.next()?);
+        words.next().is_none().then_some(())?;
+        Some((pid.parse().ok()?, parse_etime(etime)?))
+    };
+    output.lines().filter_map(pair).collect()
+}
+
+/// `seconds` as a compact running time: `<1m`, `5m`, `2h 5m`, `3d 4h`.
+fn format_uptime(seconds: u64) -> String {
+    let (days, hours, minutes) = (seconds / DAY, seconds % DAY / HOUR, seconds % HOUR / MINUTE);
+    match seconds {
+        0..MINUTE => "<1m".into(),
+        MINUTE..HOUR => format!("{minutes}m"),
+        HOUR..DAY => two_units(hours, "h", minutes, "m"),
+        _ => two_units(days, "d", hours, "h"),
+    }
+}
+
+/// `2h 5m`, or just `2h` when the smaller unit is 0.
+fn two_units(major: u64, major_unit: &str, minor: u64, minor_unit: &str) -> String {
+    if minor == 0 { format!("{major}{major_unit}") } else { format!("{major}{major_unit} {minor}{minor_unit}") }
 }
 
 /// Length of a `\xNN` escape.
@@ -202,17 +284,19 @@ fn describe(port: &mut ListeningPort, root: &str) {
     port.label = folder.map_or_else(String::new, |folder| folder_label(folder, root));
     port.in_project = folder.is_some_and(|folder| folder == root || folder.starts_with(&format!("{root}/")));
     port.hidden = hidden_process || folder == Some("/");
+    port.uptime = port.elapsed.map(format_uptime);
 }
 
 /// `ports` with their display fields set from their folder (relative to the project `root`),
 /// in suggestion order: visible before hidden, in the project first, then newest first
-/// (highest pid: pids mostly grow over time, a heuristic), then by port.
+/// (shortest running when `ps` tells, else highest pid: pids mostly grow over time, a
+/// heuristic), then by port.
 pub(crate) fn rank(mut ports: Vec<ListeningPort>, root: &str) -> Vec<ListeningPort> {
     let root = root.trim_end_matches('/');
     for port in &mut ports {
         describe(port, root);
     }
-    ports.sort_by_key(|p| (p.hidden, !p.in_project, Reverse(p.pid), p.port));
+    ports.sort_by_key(|p| (p.hidden, !p.in_project, p.elapsed.is_none(), p.elapsed, Reverse(p.pid), p.port));
     ports
 }
 
@@ -224,7 +308,9 @@ pub(crate) const ENTER_KEY: &str = "enter";
 pub(crate) fn port_items(ports: &[ListeningPort]) -> Vec<PickItem> {
     let port = |p: &ListeningPort| {
         let port = p.port.to_string();
-        let description = if p.label.is_empty() { p.process.clone() } else { format!("{} · {}", p.process, p.label) };
+        let up = p.uptime.as_ref().map(|uptime| format!("up {uptime}"));
+        let parts = [Some(p.process.as_str()), Some(p.label.as_str()).filter(|label| !label.is_empty()), up.as_deref()];
+        let description = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         PickItem::new(&port, &port).description(&description)
     };
     let visible = ports.iter().filter(|p| !p.hidden);
@@ -526,6 +612,99 @@ mod tests {
             in_folder(8, "claude", 1000, "/Users/dev/app"),
         ];
         assert_eq!(ports_of(&rank(ports, ROOT)), [5, 6, 4, 7, 3, 2, 8, 1]);
+    }
+
+    /// A port whose process has run for `seconds`.
+    fn running(port: u16, pid: u32, seconds: u64) -> ListeningPort {
+        ListeningPort { elapsed: Some(seconds), ..lp(port, "node", pid) }
+    }
+
+    #[test]
+    fn elapsed_ranks_shortest_running_first_over_pid() {
+        let ports = vec![running(1, 900, 600), running(2, 100, 5), lp(3, "unknown", 999), running(4, 500, 5)];
+        assert_eq!(ports_of(&rank(ports, ROOT)), [4, 2, 1, 3]);
+    }
+
+    #[test]
+    fn elapsed_args_list_each_pid_once() {
+        let ports = [lp(5000, "a", 2028), lp(5173, "node", 4101), lp(7000, "a", 2028)];
+        assert_eq!(elapsed_args(&ports).unwrap(), ["-o", "pid=,etime=", "-p", "2028,4101"]);
+        assert_eq!(elapsed_args(&[]), None);
+    }
+
+    #[test]
+    fn parses_etime_forms() {
+        assert_eq!(parse_etime("00:00"), Some(0));
+        assert_eq!(parse_etime("05:07"), Some(307));
+        assert_eq!(parse_etime("01:02:03"), Some(3723));
+        assert_eq!(parse_etime("2-03:04:05"), Some(2 * 86400 + 3 * 3600 + 4 * 60 + 5));
+        assert_eq!(parse_etime("  05:07 "), Some(307));
+        assert_eq!(parse_etime("100:00:00"), Some(360_000));
+    }
+
+    #[test]
+    fn rejects_malformed_etime() {
+        for text in [
+            "",
+            "garbage",
+            "1",
+            "1:2:3:4",
+            "-01:00",
+            "61:00",
+            "01:61",
+            "1-",
+            "-1:00:00",
+            "a:bc",
+            "+1:00",
+            "1-2-3:00:00",
+        ] {
+            assert_eq!(parse_etime(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn parses_elapsed_output() {
+        let output = "  PID     ELAPSED\r\n    1 01-01:12:21\r\n\r\n90279       00:00\nbad line here\n12 xx\n7\n";
+        assert_eq!(parse_elapsed(output), HashMap::from([(1, 90_741), (90_279, 0)]));
+        assert!(parse_elapsed("").is_empty());
+    }
+
+    #[test]
+    fn formats_uptime_compactly() {
+        let cases = [
+            (0, "<1m"),
+            (59, "<1m"),
+            (60, "1m"),
+            (3599, "59m"),
+            (3600, "1h"),
+            (3660, "1h 1m"),
+            (86_399, "23h 59m"),
+            (86_400, "1d"),
+            (90_000, "1d 1h"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(format_uptime(seconds), expected, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn describe_sets_the_uptime() {
+        assert_eq!(ranked(running(1, 1, 7500)).uptime.as_deref(), Some("2h 5m"));
+        assert_eq!(ranked(lp(1, "node", 1)).uptime, None);
+    }
+
+    #[test]
+    fn port_items_show_the_uptime() {
+        let ports = rank(
+            vec![
+                ListeningPort { elapsed: Some(7500), ..in_folder(5173, "node", 3, "/Users/dev/app/web") },
+                ListeningPort { elapsed: Some(30), ..lp(8080, "java", 2) },
+            ],
+            ROOT,
+        );
+        let items = port_items(&ports);
+        let shown: Vec<_> = items.iter().map(|i| (i.key.as_str(), i.description.as_deref())).collect();
+        assert_eq!(shown, [("5173", Some("node · web/ · up 2h 5m")), ("8080", Some("java · up <1m")), ("enter", None)]);
     }
 
     #[test]
