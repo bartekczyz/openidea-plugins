@@ -260,56 +260,6 @@ a:hover {
 }
 
 .unavailable {
-  margin: 4px 0 0;
-}
-
-.forward-form p:empty {
-  display: none;
-}
-
-.error {
-  color: var(--openidea-danger);
-}
-
-.note {
-  color: var(--openidea-fg-muted);
-}
-
-.detected {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  margin: 4px 0;
-}
-
-.detected[hidden] {
-  display: none;
-}
-
-.detected-label {
-  color: var(--openidea-fg-muted);
-}
-
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 0 8px;
-  border-radius: 999px;
-}
-
-.chip-process {
-  color: var(--openidea-fg-muted);
-}
-
-.unavailable {
   padding: 0;
   list-style: none;
   color: var(--openidea-warning);
