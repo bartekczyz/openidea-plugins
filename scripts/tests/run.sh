@@ -7,6 +7,8 @@ scripts=$(cd "$(dirname "$0")/.." && pwd)
 . "$scripts/lib/plugins.sh"
 # shellcheck source=../lib/commits.sh
 . "$scripts/lib/commits.sh"
+# shellcheck source=../lib/registry.sh
+. "$scripts/lib/registry.sh"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -70,6 +72,23 @@ assert_status "empty description" 1 is_conventional_subject "fix: "
 assert_status "unknown type" 1 is_conventional_subject "fixed: x"
 assert_status "uppercase scope" 1 is_conventional_subject "fix(Git): x"
 
+# --- registry_token_problem ---
+assert_status "empty token is a problem" 1 registry_token_problem ""
+assert_eq "empty token reason" "REGISTRY_TOKEN is not set" "$(registry_token_problem "" || true)"
+assert_status "fine-grained token is a problem" 1 registry_token_problem "github_pat_abc"
+case $(registry_token_problem "github_pat_abc" || true) in
+  *"fine-grained"*"public_repo"*) passed=$((passed + 1)) ;;
+  *) fail "fine-grained token reason names the fix" ;;
+esac
+assert_status "classic token is fine" 0 registry_token_problem "ghp_abc"
+assert_eq "classic token prints nothing" "" "$(registry_token_problem "ghp_abc")"
+assert_status "unknown prefix is not rejected" 0 registry_token_problem "something-else"
+
+# --- registry_compare_url ---
+assert_eq "compare url" \
+  "https://github.com/l0ng-ai/openidea-plugins/compare/main...bartekczyz:openidea-plugins-registry:bartek.tunnel-0.1.0?expand=1" \
+  "$(registry_compare_url l0ng-ai/openidea-plugins bartekczyz/openidea-plugins-registry bartek.tunnel-0.1.0)"
+
 # --- check-commit-msg.sh ---
 printf 'fix(git-branch-cleaner): guard tip\n\nBody.\n' >"$tmp/good-msg"
 printf '# comment\n\nchore: tidy\n' >"$tmp/commented-msg"
@@ -79,7 +98,8 @@ assert_status "check-commit-msg skips comments and blank lines" 0 bash "$scripts
 assert_status "check-commit-msg rejects a bad message" 1 bash "$scripts/check-commit-msg.sh" "$tmp/bad-msg"
 
 # --- changed-plugins.sh and for-each-plugin.sh in a real git repository ---
-unset REPO_ROOT
+# A git hook exports GIT_DIR and friends; they would point these tests at the real repository.
+unset REPO_ROOT GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 git_repo="$tmp/git"
 mkdir -p "$git_repo/plugins/a-plugin/src" "$git_repo/plugins/b-plugin"
 (

@@ -4,7 +4,8 @@ name: release
 # release-please dispatches this workflow on the tag it creates (tags pushed with GITHUB_TOKEN
 # start no workflow). Running it again for a tag is safe: a package already on the release is
 # reused, never rebuilt (its checksum may be in the registry), an open registry PR is updated
-# and a version the registry already lists is skipped.
+# and a version the registry already lists is skipped. The REGISTRY_TOKEN secret is checked up
+# front, so a missing or fine-grained token fails before any build work.
 on:
   push:
     tags: ["*-v*"]
@@ -47,6 +48,16 @@ jobs:
             echo "::error file=$toml::version is not $VERSION (tag $GITHUB_REF_NAME)"
             exit 1
           fi
+
+      - name: Check registry token
+        run: |
+          . scripts/lib/registry.sh
+          if ! reason=$(registry_token_problem "$REGISTRY_TOKEN"); then
+            echo "::error::$reason"
+            exit 1
+          fi
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -127,6 +138,7 @@ jobs:
 
       - name: Open registry pull request
         run: |
+          . "$GITHUB_WORKSPACE/scripts/lib/registry.sh"
           package="$PUBLISHER.$NAME-$VERSION.oiplugin"
           sha=$(sha256sum "$package" | cut -d' ' -f1)
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$package"
@@ -168,11 +180,19 @@ jobs:
             exit 0
           fi
 
-          gh pr create -R "$REGISTRY" --head "${fork%%/*}:$branch" --title "$PUBLISHER.$NAME $VERSION" --body "**Plugin:** $PUBLISHER.$NAME ($repository/tree/main/plugins/$NAME)
+          status=0
+          pr=$(gh pr create -R "$REGISTRY" --head "${fork%%/*}:$branch" --title "$PUBLISHER.$NAME $VERSION" --body "**Plugin:** $PUBLISHER.$NAME ($repository/tree/main/plugins/$NAME)
 
           **What changed:** $repository/releases/tag/$GITHUB_REF_NAME
 
           - [x] The package is built from the listed repository and signed with my publisher key.
-          - [x] \`openidea-plugin check\` passes (run in CI before release)."
+          - [x] \`openidea-plugin check\` passes (run in CI before release).") || status=$?
+          if [ "$status" != 0 ]; then
+            compare=$(registry_compare_url "$REGISTRY" "$fork" "$branch")
+            echo "Open the pull request by hand: $compare" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::gh pr create failed (exit $status). The branch is pushed to $fork; open the pull request by hand at $compare. REGISTRY_TOKEN must be a classic personal access token of ${fork%%/*} with the public_repo scope. After fixing the secret, re-running this workflow for $GITHUB_REF_NAME only opens the pull request."
+            exit 1
+          fi
+          echo "Opened registry pull request: $pr"
         env:
           GH_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
