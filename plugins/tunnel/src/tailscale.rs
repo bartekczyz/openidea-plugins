@@ -57,6 +57,10 @@ impl Provider for Tailscale {
         &[Visibility::Tailnet, Visibility::Public]
     }
 
+    fn summary(&self) -> &'static str {
+        "Uses your tailnet; Funnel makes it public."
+    }
+
     fn note(&self) -> &'static str {
         TAILSCALE_NOTE
     }

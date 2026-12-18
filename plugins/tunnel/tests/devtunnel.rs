@@ -231,6 +231,7 @@ fn the_window_adds_with_the_last_choices() {
     ide.forward_with(&["5173", "devtunnel", "tenant", "keep"]).unwrap();
     assert_eq!(ide.send(r#"{"op":"add","target":"8080","provider":"devtunnel"}"#), Ok(()));
     assert_eq!(ide.last_state()["tunnels"][2]["visibility"], "Tenant");
+    assert_eq!(ide.last_state()["tunnels"][2]["visibilityId"], "tenant");
     assert_eq!(stored(&ide, "last-provider:"), ["devtunnel"]);
     assert_eq!(stored(&ide, "last-target:"), ["8080"]);
 }

@@ -48,6 +48,8 @@ fn forward_starts_a_tunnel_and_remembers_the_choices() {
     assert_eq!(ide.forward_with(&["3000", "tailscale", "public", "keep"]), Ok(None));
     assert_eq!(poll_timers(&ide), 2);
     assert_eq!(ide.last_state()["tunnels"][1]["visibility"], "Public");
+    assert_eq!(ide.last_state()["tunnels"][1]["visibilityId"], "public");
+    assert_eq!(row["visibilityId"], "tailnet");
     // The tailnet tunnel holds 443.
     assert_eq!(kept_port(&ide, "http://localhost:3000").as_deref(), Some("8443"));
     // Dev Tunnels keeps its own picks.

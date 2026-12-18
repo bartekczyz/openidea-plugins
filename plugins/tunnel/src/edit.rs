@@ -285,6 +285,9 @@ mod tests {
         fn keeps_url(&self) -> bool {
             self.1
         }
+        fn summary(&self) -> &'static str {
+            ""
+        }
         fn program(&self) -> &'static str {
             "fake"
         }

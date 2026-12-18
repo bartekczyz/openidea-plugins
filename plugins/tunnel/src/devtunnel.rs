@@ -45,6 +45,10 @@ impl Provider for DevTunnels {
         &[Visibility::Private, Visibility::Tenant, Visibility::Public]
     }
 
+    fn summary(&self) -> &'static str {
+        "Sign in with Microsoft or GitHub. Can keep its URL."
+    }
+
     fn note(&self) -> &'static str {
         DEVTUNNELS_NOTE
     }
