@@ -288,15 +288,15 @@ fn describe(port: &mut ListeningPort, root: &str) {
 }
 
 /// `ports` with their display fields set from their folder (relative to the project `root`),
-/// in suggestion order: visible before hidden, in the project first, then newest first
-/// (shortest running when `ps` tells, else highest pid: pids mostly grow over time, a
-/// heuristic), then by port.
+/// in suggestion order, grouped as the page shows them: the project's ports first, then the
+/// others; in each group visible before hidden, then newest first (shortest running when `ps`
+/// tells, else highest pid: pids mostly grow over time, a heuristic), then by port.
 pub(crate) fn rank(mut ports: Vec<ListeningPort>, root: &str) -> Vec<ListeningPort> {
     let root = root.trim_end_matches('/');
     for port in &mut ports {
         describe(port, root);
     }
-    ports.sort_by_key(|p| (p.hidden, !p.in_project, p.elapsed.is_none(), p.elapsed, Reverse(p.pid), p.port));
+    ports.sort_by_key(|p| (!p.in_project, p.hidden, p.elapsed.is_none(), p.elapsed, Reverse(p.pid), p.port));
     ports
 }
 
@@ -600,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn ranks_visible_then_in_project_then_newest_then_by_port() {
+    fn ranks_in_project_then_visible_then_newest_then_by_port() {
         let ports = vec![
             in_folder(1, "daemon", 900, "/"),
             in_folder(2, "old-outside", 100, "/srv"),
@@ -611,7 +611,7 @@ mod tests {
             lp(7, "unknown", 999),
             in_folder(8, "claude", 1000, "/Users/dev/app"),
         ];
-        assert_eq!(ports_of(&rank(ports, ROOT)), [5, 6, 4, 7, 3, 2, 8, 1]);
+        assert_eq!(ports_of(&rank(ports, ROOT)), [5, 6, 4, 8, 7, 3, 2, 1]);
     }
 
     /// A port whose process has run for `seconds`.

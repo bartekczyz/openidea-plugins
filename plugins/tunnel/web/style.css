@@ -284,8 +284,9 @@ a:hover {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
+  /* As wide as its longest option (up to the window's edge, see `placeSuggest`). */
   min-width: 100%;
-  width: 30em;
+  width: max-content;
   border: 1px solid var(--openidea-border);
   border-radius: 4px;
   background: var(--openidea-bg-elevated);
@@ -297,8 +298,8 @@ a:hover {
   position: relative;
   flex: 0 1 auto;
   min-height: 0;
-  /* About 8 rows. */
-  max-height: calc(8 * 1.9em);
+  /* About 12 rows. */
+  max-height: calc(12 * 1.9em);
   margin: 0;
   padding: 2px 0;
   overflow-y: auto;
@@ -321,6 +322,13 @@ a:hover {
 
 .suggest [role="option"][aria-selected="true"] {
   background: var(--openidea-bg-selected);
+}
+
+/* Between this project's ports and the others. */
+.suggest-separator {
+  height: 0;
+  margin: 3px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--openidea-fg-muted) 45%, transparent);
 }
 
 .suggest-port {
@@ -597,15 +605,16 @@ a:hover {
   flex-direction: column;
   gap: 6px;
   width: 100cqi;
-  max-width: 64em;
+  max-width: 72em;
   padding: 8px 8px 8px 24px;
   container: editor / inline-size;
 }
 
-/* Two columns: the fields on the left, the options, messages, output and Remove on the right. */
+/* Two columns: on the left the fields (two by two), the restart note and the options; on the
+   right the output and Remove. Narrow, the output goes below; narrower, one field per row. */
 .editor-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   gap: 6px 16px;
 }
 
@@ -617,8 +626,20 @@ a:hover {
   min-width: 0;
 }
 
-@container editor (max-width: 34em) {
+.editor-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+@container editor (max-width: 44em) {
   .editor-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container editor (max-width: 24em) {
+  .editor-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }

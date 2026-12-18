@@ -482,6 +482,21 @@
   }
 
   /**
+   * The options for `items` (in the plugin's order: this project's ports, then the others),
+   * with a separator line between the two groups.
+   */
+  function suggestOptions(items) {
+    const options = [];
+    items.forEach((item, index) => {
+      if (index > 0 && items[index - 1].inProject === true && item.inProject !== true) {
+        options.push(el("li", { class: "suggest-separator", role: "none" }));
+      }
+      options.push(suggestOption(item));
+    });
+    return options;
+  }
+
+  /**
    * Shows the matching suggestions under the target field (options rebuilt only when they
    * change, so state updates keep the list's scroll and the active option), or hides them.
    */
@@ -493,7 +508,7 @@
     const open = items.length > 0;
     const key = JSON.stringify(items);
     if (els.suggest.dataset.options !== key) {
-      els.suggest.replaceChildren(...items.map(suggestOption));
+      els.suggest.replaceChildren(...suggestOptions(items));
       els.suggest.dataset.options = key;
     }
     const hiddenCount = state.detected.filter((item) => item.hidden).length;
@@ -502,7 +517,7 @@
     els.suggestPopup.hidden = !open;
     els.target.setAttribute("aria-expanded", String(open));
 
-    for (const option of els.suggest.children) {
+    for (const option of els.suggest.querySelectorAll("[role=option]")) {
       option.setAttribute("aria-selected", String(Number(option.dataset.port) === activePort));
     }
     if (activePort === null) {

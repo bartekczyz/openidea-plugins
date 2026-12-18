@@ -37,7 +37,7 @@
           <input id="target" name="target" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="5173" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list" aria-describedby="add-error" />
           <div id="suggest-popup" class="suggest-popup" hidden>
             <ul id="suggest" class="suggest" role="listbox" aria-label="Listening ports"></ul>
-            <div class="suggest-footer"><span>This project first, then newest</span><span id="suggest-more"></span></div>
+            <div class="suggest-footer"><span>This project first, then others; newest first</span><span id="suggest-more"></span></div>
           </div>
         </div>
         <label for="provider">Provider</label>
@@ -81,34 +81,36 @@
               <div class="editor-body" role="group" aria-label="Edit tunnel">
                 <div class="editor-columns">
                   <div class="editor-main">
-                    <div class="field">
-                      <label for="d-name">Name</label>
-                      <input id="d-name" type="text" autocomplete="off" spellcheck="false" aria-describedby="d-name-error" />
-                      <p id="d-name-error" class="error" role="alert"></p>
-                    </div>
-                    <div class="field">
-                      <label for="d-target">Local target</label>
-                      <input id="d-target" type="text" class="mono" autocomplete="off" spellcheck="false" aria-describedby="d-target-error d-restart" />
-                      <p id="d-target-error" class="error" role="alert"></p>
-                    </div>
-                    <div class="field">
-                      <label for="d-provider">Provider</label>
-                      <select id="d-provider" aria-describedby="d-restart"></select>
-                    </div>
-                    <div class="field">
-                      <label for="d-visibility">Visibility</label>
-                      <select id="d-visibility" aria-describedby="d-note d-restart"></select>
-                      <p id="d-note" class="note"></p>
+                    <div class="editor-fields">
+                      <div class="field">
+                        <label for="d-name">Name</label>
+                        <input id="d-name" type="text" autocomplete="off" spellcheck="false" aria-describedby="d-name-error" />
+                        <p id="d-name-error" class="error" role="alert"></p>
+                      </div>
+                      <div class="field">
+                        <label for="d-target">Local target</label>
+                        <input id="d-target" type="text" class="mono" autocomplete="off" spellcheck="false" aria-describedby="d-target-error d-restart" />
+                        <p id="d-target-error" class="error" role="alert"></p>
+                      </div>
+                      <div class="field">
+                        <label for="d-provider">Provider</label>
+                        <select id="d-provider" aria-describedby="d-restart"></select>
+                      </div>
+                      <div class="field">
+                        <label for="d-visibility">Visibility</label>
+                        <select id="d-visibility" aria-describedby="d-note d-restart"></select>
+                        <p id="d-note" class="note"></p>
+                      </div>
                     </div>
                     <p id="d-restart" class="note">Changing the target, provider or visibility restarts a running tunnel.</p>
-                  </div>
-                  <div class="editor-side">
                     <div class="checks">
                       <label class="check"><input id="d-keep-url" type="checkbox" /> Keep the same URL between restarts</label>
                       <label class="check"><input id="d-auto-start" type="checkbox" /> Start when the project opens</label>
                     </div>
                     <p id="d-error" class="error" role="alert"></p>
                     <p id="d-notice" class="notice" role="status"></p>
+                  </div>
+                  <div class="editor-side">
                     <details id="d-output-section" class="output-section" open>
                       <summary id="d-output-title">Output</summary>
                       <p id="d-output-empty" class="note">No output yet.</p>

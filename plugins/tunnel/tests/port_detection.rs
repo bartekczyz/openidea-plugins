@@ -306,7 +306,8 @@ fn closing_a_project_forgets_its_detected_ports() {
 fn allowed_ps_adds_uptimes_and_ranks_by_them() {
     let mut ide = ide_with_ps(printed(PS_MACOS));
     ide.send(r#"{"op":"detect"}"#).unwrap();
-    // The project's node first, then the shortest running: stable (1m), java (2d), then the hidden ones.
+    // The project's node first, then the others, shortest running first: stable (1m), java (2d),
+    // then the hidden ones.
     assert_eq!(detected_ports(&ide), [5173, 9277, 8080, 55185, 5000, 7000]);
     assert_eq!(uptimes(&ide), [json!("2h 5m"), json!("1m"), json!("2d"), json!("5m"), json!("10m"), json!("10m")]);
     let runs = ide.host.process_runs();
