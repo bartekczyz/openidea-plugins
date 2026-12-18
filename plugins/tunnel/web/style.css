@@ -112,6 +112,15 @@ button.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--openidea-danger) 14%, transparent);
 }
 
+button.start {
+  border-color: var(--openidea-success);
+  color: var(--openidea-success);
+}
+
+button.start:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--openidea-success) 14%, transparent);
+}
+
 .link-button {
   padding: 0;
   border: none;
@@ -530,6 +539,16 @@ a:hover {
 
 .tunnels tbody tr:focus-visible {
   outline-offset: -2px;
+}
+
+.tunnels .run {
+  width: 1px;
+  padding-right: 0;
+}
+
+/* Start, Retry and Stop share one width so the column does not jump. */
+.tunnels td.run button {
+  min-width: 4.5em;
 }
 
 .tunnels td.name {

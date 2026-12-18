@@ -871,24 +871,27 @@
   }
 
   /**
-   * The row actions: Copy (live), then Stop, Start or Retry.
+   * The run control of the first column: Stop (red) while starting or live, else Start or
+   * Retry (green).
+   */
+  function runAction(tunnel) {
+    const id = String(tunnel.id);
+    if (isActive(tunnel)) {
+      return button("Stop", `act:${id}:stop`, () => send({ op: "stop", id }), "danger");
+    }
+    const label = tunnel.status === "failed" ? "Retry" : "Start";
+    return button(label, `act:${id}:start`, () => send({ op: "start", id }), "start");
+  }
+
+  /**
+   * The row actions of the last column: Copy while live.
    */
   function rowActions(tunnel, live) {
     const id = String(tunnel.id);
-    const actions = [];
-    if (live) {
-      actions.push(button("Copy", `act:${id}:copy`, () => send({ op: "copy", id })));
+    if (!live) {
+      return [];
     }
-    if (isActive(tunnel)) {
-      actions.push(button("Stop", `act:${id}:stop`, () => send({ op: "stop", id })));
-    }
-    if (tunnel.status === "stopped") {
-      actions.push(button("Start", `act:${id}:start`, () => send({ op: "start", id })));
-    }
-    if (tunnel.status === "failed") {
-      actions.push(button("Retry", `act:${id}:start`, () => send({ op: "start", id })));
-    }
-    return actions;
+    return [button("Copy", `act:${id}:copy`, () => send({ op: "copy", id }))];
   }
 
   /**
@@ -900,6 +903,7 @@
     const status = String(tunnel.status);
     row.setAttribute("aria-selected", String(expanded));
     row.replaceChildren(
+      cell({ class: "run" }, [runAction(tunnel)]),
       nameCell(tunnel, expanded),
       cell({ class: "mono", text: String(tunnel.target) }),
       addressCell(tunnel, live),
