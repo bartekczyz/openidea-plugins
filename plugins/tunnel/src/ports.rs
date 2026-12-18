@@ -123,7 +123,44 @@ pub(crate) fn cwd_args(ports: &[ListeningPort]) -> Option<Vec<String>> {
     Some(["-a", "-p", &pids, "-d", "cwd", "-F", "pn"].map(String::from).to_vec())
 }
 
-/// Parses `lsof -d cwd -F pn` output into each process's working directory (first one wins).
+/// Length of a `\xNN` escape.
+const LSOF_ESCAPE_LEN: usize = 4;
+
+/// Decodes the `\xNN` escapes (two hex digits, either case) lsof prints for bytes it does not
+/// consider printable, such as non-ASCII in the C locale a GUI-launched IDE runs it in, back into
+/// text. Anything else (a `\x` without two hex digits, other backslashes) is kept as is, and so is
+/// the whole text when the decoded bytes are not valid UTF-8.
+fn decode_lsof_escapes(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(byte) = escaped_byte(&bytes[index..]) {
+            decoded.push(byte);
+            index += LSOF_ESCAPE_LEN;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| text.to_string())
+}
+
+/// The byte of the `\xNN` escape `bytes` starts with, `None` when it does not start with one.
+fn escaped_byte(bytes: &[u8]) -> Option<u8> {
+    let [b'\\', b'x', high, low, ..] = bytes else {
+        return None;
+    };
+    Some((hex_value(*high)? << 4) | hex_value(*low)?)
+}
+
+/// The value of the hex digit `digit`, either case, `None` for any other byte.
+fn hex_value(digit: u8) -> Option<u8> {
+    char::from(digit).to_digit(16).and_then(|value| u8::try_from(value).ok())
+}
+
+/// Parses `lsof -d cwd -F pn` output into each process's working directory (first one wins),
+/// with lsof's `\xNN` escapes decoded.
 pub(crate) fn parse_cwds(output: &str) -> HashMap<u32, String> {
     let mut cwds = HashMap::new();
     let mut pid = None;
@@ -132,7 +169,7 @@ pub(crate) fn parse_cwds(output: &str) -> HashMap<u32, String> {
             'p' => pid = value.parse().ok(),
             'n' => {
                 if let Some(pid) = pid {
-                    cwds.entry(pid).or_insert_with(|| value.to_string());
+                    cwds.entry(pid).or_insert_with(|| decode_lsof_escapes(value));
                 }
             }
             _ => {}
@@ -371,6 +408,51 @@ mod tests {
     #[test]
     fn parse_cwds_tolerates_crlf() {
         assert_eq!(parse_cwds("p7\r\nfcwd\r\nn/srv/app\r\n"), HashMap::from([(7, "/srv/app".to_string())]));
+    }
+
+    #[test]
+    fn decodes_escaped_non_ascii_bytes() {
+        assert_eq!(decode_lsof_escapes(r"/Users/dev/za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87"), "/Users/dev/zażółć");
+    }
+
+    #[test]
+    fn decodes_uppercase_and_mixed_case_hex() {
+        assert_eq!(decode_lsof_escapes(r"/a\xC5\xBC"), "/aż");
+        assert_eq!(decode_lsof_escapes(r"/a\xC5\xbC"), "/aż");
+    }
+
+    #[test]
+    fn keeps_incomplete_or_non_hex_escapes_as_is() {
+        for text in [r"/a\xzz", r"/a\x4", r"/a\x", r"/a\", r"/a\x+f", r"/a\XC5\XBC", r"/a\n", r"/a\\b"] {
+            assert_eq!(decode_lsof_escapes(text), text);
+        }
+    }
+
+    #[test]
+    fn keeps_text_whose_decoded_bytes_are_not_utf8() {
+        assert_eq!(decode_lsof_escapes(r"/a\xff"), r"/a\xff");
+        assert_eq!(decode_lsof_escapes(r"/za\xc5\xbc/b\xc5"), r"/za\xc5\xbc/b\xc5");
+    }
+
+    #[test]
+    fn leaves_plain_and_already_decoded_paths_unchanged() {
+        for text in ["/Users/dev/app", "", "/Users/dev/zażółć"] {
+            assert_eq!(decode_lsof_escapes(text), text);
+        }
+    }
+
+    #[test]
+    fn parse_cwds_decodes_escaped_folders() {
+        let cwds = parse_cwds("p9\nfcwd\nn/Users/dev/za\\xc5\\xbc\n");
+        assert_eq!(cwds, HashMap::from([(9, "/Users/dev/zaż".to_string())]));
+    }
+
+    #[test]
+    fn a_decoded_folder_inside_a_non_ascii_root_is_in_the_project() {
+        let folder = parse_cwds("p9\nfcwd\nn/Users/dev/za\\xc5\\xbc/web\n").remove(&9).unwrap();
+        let port = rank(vec![in_folder(3000, "node", 9, &folder)], "/Users/dev/zaż").remove(0);
+        assert!(port.in_project);
+        assert_eq!(port.label, "web/");
     }
 
     #[test]
