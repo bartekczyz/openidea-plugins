@@ -10,6 +10,10 @@
     "plugins/git-branch-cleaner": {
       "component": "git-branch-cleaner",
       "extra-files": [{ "type": "toml", "path": "plugin.toml", "jsonpath": "$.version" }]
+    },
+    "plugins/tunnel": {
+      "component": "tunnel",
+      "extra-files": [{ "type": "toml", "path": "plugin.toml", "jsonpath": "$.version" }]
     }
   }
 }

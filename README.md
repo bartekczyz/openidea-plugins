@@ -9,7 +9,7 @@ Plugins
 | Dir | Id | Description |
 |---|---|---|
 | [`git-branch-cleaner`](plugins/git-branch-cleaner/README.md) | `bartek.git-branch-cleaner` | Deletes local Git branches with no upstream or a gone upstream. |
-| [`tunnel`](plugins/tunnel/README.md) | `bartek.tunnel` | Shares a local port with a public link through a tunnel CLI (Cloudflare quick tunnels). |
+| [`tunnel`](plugins/tunnel/README.md) | `bartek.tunnel` | Shares a local port with a public or private link through Cloudflare quick tunnels, Microsoft Dev Tunnels or Tailscale. |
 
 Layout
 ------
