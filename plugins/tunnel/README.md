@@ -45,7 +45,7 @@ Anyone with a tunnel's link can open it. A cloudflared `config.yml` with `ingres
 HTTPS dev servers
 -----------------
 
-HTTPS dev servers (self-signed or mkcert) work too. Right before a tunnel starts (also on **Retry**, when it starts with the project and after an edit), a target of `localhost` or `127.0.0.1` without a scheme is probed with `HEAD https://host:port/` (1.5 s; when that times out, a plain `HEAD http://` decides). A TLS answer, a certificate error or a redirect to another host means https. A typed `http://` or `https://` is never probed, and neither are `[::1]` and other hosts: type `https://` for those.
+HTTPS dev servers (self-signed or mkcert) work too. Right before a tunnel starts (also on **Retry**, when it starts with the project and after an edit), a `localhost` or `127.0.0.1` target with no scheme or `http://` is probed with `HEAD https://host:port/` (1.5 s; when that times out, a plain `HEAD http://` decides). A TLS answer, a certificate error or a redirect to another host means https. (`http://` is probed too: http to a TLS port cannot work.) A typed `https://` is never probed or downgraded. `[::1]` and other hosts are not probed: type `https://` for those.
 
 Then each provider connects over https without checking the certificate:
 
