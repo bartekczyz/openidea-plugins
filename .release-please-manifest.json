@@ -1,3 +1,4 @@
 {
-  "plugins/git-branch-cleaner": "0.1.4"
+  "plugins/git-branch-cleaner": "0.1.4",
+  "plugins/tunnel": "0.1.0"
 }
