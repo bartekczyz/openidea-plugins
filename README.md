@@ -172,6 +172,17 @@ Move every plugin, the CLI and CI to a new `l0ng-ai/openidea` release `<tag>` to
    ```
 5. Commit each plugin as `build(<name>): bump SDK to <tag>`.
 
+### Release secrets
+
+`release.yml` reads two repository secrets:
+
+- `OIPLUGIN_KEY`: publisher private key used by `openidea-plugin pack`.
+- `REGISTRY_TOKEN`: classic personal access token of `bartekczyz` with the `public_repo` and `workflow` scopes (`workflow` because the PR branch is cut from upstream `main`, and pushing a branch that carries changed `.github/workflows` files needs it). It pushes the branch to `bartekczyz/openidea-plugins-registry` and opens the PR on `l0ng-ai/openidea-plugins`. Fine-grained tokens can't: [GitHub does not let them contribute to public repos the user is not a member of](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations). The release fails early when the secret is empty, fine-grained, rejected by GitHub or missing a scope. Set an expiration and renew before it lapses:
+  ```bash
+  gh secret set REGISTRY_TOKEN -R bartekczyz/openidea-plugins
+  ```
+  It prompts for the value. Then retry a failed release ("Retry a failed release").
+
 ### Cut a release
 
 Releases come from Conventional Commits; nobody edits a version by hand.
@@ -193,7 +204,7 @@ Releases come from Conventional Commits; nobody edits a version by hand.
 
 ### Retry a failed release
 
-Run the release again for the same tag. A package already on the release is reused, never rebuilt (its checksum may already be in the registry); an open registry PR gets its branch updated; a version the registry already lists is skipped. So a second run is safe at any point.
+Run the release again for the same tag. A package already on the release is reused, never rebuilt (its checksum may already be in the registry); an open registry PR gets its branch updated; a version the registry already lists is skipped. So a second run is safe at any point. After fixing `REGISTRY_TOKEN`, a retry reuses the package and only opens the registry PR; if the PR was already opened by hand from the same fork branch, the retry finds it and only updates the branch.
 
 ```bash
 gh workflow run release.yml --ref <name>-v<version>
