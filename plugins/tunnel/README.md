@@ -5,6 +5,21 @@ Port forwarding for localhost: forward a local port (or a local URL) through a s
 
 An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin. The provider code is a small trait, so other tunnel CLIs can follow.
 
+Screenshots
+-----------
+
+The Tunnels tool window before the first tunnel, with the three providers:
+
+![Empty Tunnels tool window: "Share a local port with a link" and cards for Cloudflare, Dev Tunnels and Tailscale](https://raw.githubusercontent.com/bartekczyz/openidea-plugins/main/plugins/tunnel/docs/empty-state.png)
+
+**Forward a Port** suggests the ports your programs listen on, with the process, its folder and uptime, this project's first:
+
+![Forward a Port form with a port list showing port, process, folder, "this project" and uptime](https://raw.githubusercontent.com/bartekczyz/openidea-plugins/main/plugins/tunnel/docs/forward-port.png)
+
+Two live tunnels, a private Dev Tunnels link and a public Cloudflare one, with a row expanded to edit it and read the CLI output:
+
+![Tunnels table with a Dev Tunnels and a Cloudflare tunnel, one row expanded with its settings and output](https://raw.githubusercontent.com/bartekczyz/openidea-plugins/main/plugins/tunnel/docs/tunnels.png)
+
 Providers
 ---------
 
