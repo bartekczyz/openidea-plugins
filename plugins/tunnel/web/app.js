@@ -300,6 +300,7 @@
     const focusKey = active && active.dataset ? active.dataset.focusKey : undefined;
     const inEditor = editor.row.contains(active);
     const onStopAll = active === els.stopAll;
+    const inToolbar = els.toolbar.contains(active);
     const expandedIndex = dataRows().indexOf(selectedId === null ? null : rowById(selectedId));
 
     renderToolbar();
@@ -309,8 +310,9 @@
     renderExplainers();
     renderEditor();
 
-    if (onStopAll && els.stopAll.disabled) {
-      // Nothing left to stop: focus moves on once the toolbar and empty state are settled.
+    if ((onStopAll && els.stopAll.disabled) || (inToolbar && els.toolbar.hidden)) {
+      // Nothing left to stop, or the toolbar hid (no tunnels left): focus moves on once the
+      // toolbar and the empty state are settled.
       forwardButton().focus();
       return;
     }
