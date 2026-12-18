@@ -48,10 +48,14 @@ impl Ide {
         Self { host, plugin }
     }
 
-    /// Makes `lsof` print `stdout` and exit with `status`.
+    /// Makes the listening-ports `lsof` print `stdout` and exit with `status`; the lookup
+    /// of their processes' folders (`-d cwd`) prints nothing.
     pub fn lsof_prints(&self, stdout: &str, status: i32) {
         let output = ProcessOutput { status: Some(status), stdout: stdout.into(), stderr: String::new() };
-        self.host.on_process("lsof", move |_, _| Ok(output.clone()));
+        self.host.on_process("lsof", move |args, _| {
+            let folders = args.iter().any(|arg| arg == "cwd");
+            Ok(if folders { ProcessOutput { stdout: String::new(), ..output.clone() } } else { output.clone() })
+        });
     }
 
     pub fn advance(&self, ms: u64) {

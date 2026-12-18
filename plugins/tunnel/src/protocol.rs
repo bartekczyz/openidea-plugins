@@ -215,6 +215,7 @@ fn to_json(value: &impl Serialize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ports::rank;
     use crate::provider::{ProviderId, provider};
     use crate::target::parse as parse_target;
     use crate::tunnel::Visibility;
@@ -380,7 +381,8 @@ mod tests {
         starting.id = "t4".into();
         let tunnels = [&live, &failed, &stopped, &starting];
         let providers = [cloudflare_state(None)];
-        let detected = [ListeningPort { port: 5173, process: "node".into() }];
+        let node = ListeningPort { folder: Some("/p/web".into()), ..ListeningPort::new(5173, "node", 42) };
+        let detected = rank(vec![node, ListeningPort::new(5000, "claude", 7)], "/p");
         let value = parsed(&state_json("/p", true, &tunnels, &providers, "cloudflare", &detected));
 
         let tunnel_json = |id: &str, status: &str, url: Value, reason: Value| {
@@ -408,7 +410,10 @@ mod tests {
                     "visibilities": ["Public"], "keepsUrl": false,
                 }],
                 "lastProvider": "cloudflare",
-                "detected": [{"port": 5173, "process": "node"}],
+                "detected": [
+                    {"port": 5173, "process": "node", "folder": "/p/web", "label": "web/", "inProject": true, "hidden": false},
+                    {"port": 5000, "process": "claude", "folder": null, "label": "", "inProject": false, "hidden": true},
+                ],
             })
         );
     }

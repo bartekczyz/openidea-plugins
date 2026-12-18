@@ -32,7 +32,9 @@ use crate::failure::{Failure, classify};
 use crate::host_child::HostChild;
 use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
-use crate::ports::{ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, parse_lsof, port_items, suggestions};
+use crate::ports::{
+    ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, cwd_args, parse_cwds, parse_lsof, port_items, rank, suggestions,
+};
 use crate::provider::{Launch, ProviderId, provider};
 use crate::saved::Saved;
 use crate::serve_check::{Ended, VERIFY_DELAY_MS, VERIFY_TIMER};
@@ -125,13 +127,22 @@ fn window_project(ctx: &Invocation) -> Result<(Project, String), Error> {
     Ok((project, root))
 }
 
-/// The ports something listens on in the project's machine. `None` when `lsof` can't tell
-/// (refused, not installed, untrusted project, not this OS): suggestions are just hidden.
-fn detect_ports(project: &Project) -> Option<Vec<ListeningPort>> {
+/// The ports something listens on in the project's machine, with their processes' folders,
+/// ranked for the project at `root`. `None` when `lsof` can't tell (refused, not installed,
+/// untrusted project, not this OS): suggestions are just hidden.
+fn detect_ports(project: &Project, root: &str) -> Option<Vec<ListeningPort>> {
     let args = LSOF_ARGS.map(String::from);
     // lsof exits with 1 when nothing listens or some files are unreadable: use what it printed.
     let output = project.run_process(LSOF, &args, None).ok()?;
-    Some(parse_lsof(&output.stdout))
+    let mut ports = parse_lsof(&output.stdout);
+    let cwds = cwd_args(&ports)
+        .and_then(|args| project.run_process(LSOF, &args, None).ok())
+        .map(|output| parse_cwds(&output.stdout))
+        .unwrap_or_default();
+    for port in &mut ports {
+        port.folder = cwds.get(&port.pid).cloned();
+    }
+    Some(rank(ports, root))
 }
 
 /// Warns when a cloudflared config with ingress rules would override the tunnel.
@@ -162,7 +173,7 @@ impl TunnelPlugin {
 
     /// Looks for listening ports in the project and keeps what it found.
     fn detect(&mut self, project: &Project, root: &str) {
-        match detect_ports(project) {
+        match detect_ports(project, root) {
             Some(ports) => self.detected.insert(root.to_string(), ports),
             None => self.detected.remove(root),
         };
@@ -191,11 +202,11 @@ impl TunnelPlugin {
         Ok(None)
     }
 
-    /// What to forward, as the user typed or picked it: one of the listening ports, or
-    /// what they enter (straight away when no port is suggested).
+    /// What to forward, as the user typed or picked it: one of the listening ports not
+    /// hidden, or what they enter (straight away when no such port is suggested).
     fn choose_target(&self, root: &str) -> Result<String, Error> {
         let ports = self.suggestions_for(root);
-        if !ports.is_empty() {
+        if ports.iter().any(|port| !port.hidden) {
             let key = host::pick(messages::FORWARD_PICK_TITLE, &port_items(&ports))?.ok_or(Error::Cancelled)?;
             if key != ENTER_KEY {
                 return Ok(key);

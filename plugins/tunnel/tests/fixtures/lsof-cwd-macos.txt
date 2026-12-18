@@ -1,0 +1,15 @@
+p970
+fcwd
+n/
+p1278
+fcwd
+n/Users/dev/Library/Application Support/Stable
+p2028
+fcwd
+n/
+p4101
+fcwd
+n/project/web
+p5120
+fcwd
+n/Users/dev/other
