@@ -9,25 +9,50 @@ use serde_json::{Value, json};
 use tunnel::messages::TOO_MANY;
 
 const MACOS: &str = include_str!("fixtures/lsof-macos.txt");
+const MACOS_CWD: &str = include_str!("fixtures/lsof-cwd-macos.txt");
 const LSOF_ARGS: [&str; 5] = ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"];
+const CWD_ARGS: [&str; 7] = ["-a", "-p", "970,1278,2028,4101,5120", "-d", "cwd", "-F", "pn"];
 
-/// The ports of the macOS fixture, as the page gets them.
+/// A port as the page gets it.
+fn port(port: u16, process: &str, folder: Option<&str>, label: &str, in_project: bool, hidden: bool) -> Value {
+    json!({"port": port, "process": process, "folder": folder, "label": label, "inProject": in_project, "hidden": hidden})
+}
+
+/// The ports of the macOS fixtures, ranked as the page gets them: the project's node first,
+/// then the other visible ones newest first, then the daemons running in `/`.
 fn macos_ports() -> Value {
+    let stable = "/Users/dev/Library/Application Support/Stable";
     json!([
-        {"port": 5000, "process": "AirPlay Receiver"},
-        {"port": 5173, "process": "node"},
-        {"port": 7000, "process": "AirPlay Receiver"},
-        {"port": 8080, "process": "java"},
-        {"port": 9277, "process": "stable"},
-        {"port": 55185, "process": "rapportd"},
+        port(5173, "node", Some("/project/web"), "web/", true, false),
+        port(8080, "java", Some("/Users/dev/other"), "~/other", false, false),
+        port(9277, "stable", Some(stable), "~/Library/Application Support/Stable", false, false),
+        port(5000, "AirPlay Receiver", Some("/"), "/", false, true),
+        port(7000, "AirPlay Receiver", Some("/"), "/", false, true),
+        port(55185, "rapportd", Some("/"), "/", false, true),
     ])
 }
 
-/// An IDE whose `lsof` prints the macOS fixture.
+/// Whether these `lsof` arguments ask for working directories.
+fn asks_for_cwds(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "cwd")
+}
+
+/// An `lsof` that exited with 0 printing `stdout`.
+fn printed(stdout: &str) -> Result<ProcessOutput, Error> {
+    Ok(ProcessOutput { status: Some(0), stdout: stdout.into(), stderr: String::new() })
+}
+
+/// An IDE whose `lsof` prints the macOS fixtures: the listening ports, then their folders.
 fn ide_with_lsof() -> Ide {
     let ide = Ide::new();
-    ide.lsof_prints(MACOS, 0);
+    ide.host.on_process("lsof", |args, _| printed(if asks_for_cwds(args) { MACOS_CWD } else { MACOS }));
     ide
+}
+
+/// The ports the page got, in order.
+fn detected_ports(ide: &Ide) -> Vec<u64> {
+    let detected = ide.last_state()["detected"].clone();
+    detected.as_array().unwrap().iter().map(|p| p["port"].as_u64().unwrap()).collect()
 }
 
 /// How many poll timers run: one per started tunnel.
@@ -36,26 +61,54 @@ fn timers_len(ide: &Ide) -> usize {
 }
 
 #[test]
-fn detect_posts_the_listening_ports_sorted_and_deduped() {
+fn detect_posts_the_listening_ports_ranked_with_their_folders() {
     let mut ide = ide_with_lsof();
     ide.send(r#"{"op":"detect"}"#).unwrap();
     assert_eq!(ide.last_state()["detected"], macos_ports());
 }
 
 #[test]
-fn detect_runs_lsof_once_in_the_project_root() {
+fn detect_runs_lsof_for_the_ports_then_their_folders_in_the_project_root() {
     let mut ide = ide_with_lsof();
     ide.send(r#"{"op":"detect"}"#).unwrap();
     let runs = ide.host.process_runs();
-    assert_eq!(runs.len(), 1);
+    assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].program, "lsof");
     assert_eq!(runs[0].args, LSOF_ARGS);
     assert_eq!(runs[0].cwd.as_deref(), Some(ROOT));
+    assert_eq!(runs[1].program, "lsof");
+    assert_eq!(runs[1].args, CWD_ARGS);
+    assert_eq!(runs[1].cwd.as_deref(), Some(ROOT));
 
     // Later refreshes reuse the result.
     ide.send(r#"{"op":"snapshot"}"#).unwrap();
-    assert_eq!(ide.host.process_runs().len(), 1);
+    assert_eq!(ide.host.process_runs().len(), 2);
     assert_eq!(ide.last_state()["detected"], macos_ports());
+}
+
+#[test]
+fn no_listening_ports_skip_the_folder_lookup() {
+    let mut ide = Ide::new();
+    ide.lsof_prints("", 1);
+    ide.send(r#"{"op":"detect"}"#).unwrap();
+    assert_eq!(ide.host.process_runs().len(), 1);
+}
+
+#[test]
+fn a_failed_folder_lookup_still_posts_the_ports() {
+    let mut ide = Ide::new();
+    ide.host.on_process(
+        "lsof",
+        |args, _| {
+            if asks_for_cwds(args) { Err(Error::Failed("boom".into())) } else { printed(MACOS) }
+        },
+    );
+    ide.send(r#"{"op":"detect"}"#).unwrap();
+    let detected = ide.last_state()["detected"].clone();
+    // Without folders nothing is in the project or hidden: newest (highest pid) first.
+    assert_eq!(detected[0], port(8080, "java", None, "", false, false));
+    assert_eq!(detected_ports(&ide), [8080, 5173, 5000, 7000, 9277, 55185]);
+    assert!(ide.notifications().is_empty());
 }
 
 #[test]
@@ -71,9 +124,7 @@ fn a_forwarded_port_is_no_longer_suggested() {
     let mut ide = ide_with_lsof();
     ide.send(r#"{"op":"detect"}"#).unwrap();
     ide.send(r#"{"op":"add","target":"localhost:5173","provider":"cloudflare"}"#).unwrap();
-    let detected = ide.last_state()["detected"].clone();
-    let ports: Vec<_> = detected.as_array().unwrap().iter().map(|p| p["port"].as_u64().unwrap()).collect();
-    assert_eq!(ports, [5000, 7000, 8080, 9277, 55185]);
+    assert_eq!(detected_ports(&ide), [8080, 9277, 5000, 7000, 55185]);
 }
 
 #[test]
@@ -113,11 +164,12 @@ fn lsof_exiting_with_1_and_nothing_listening_is_an_empty_list() {
 #[test]
 fn lsof_output_is_used_whatever_the_exit_status() {
     let mut ide = Ide::new();
-    ide.host.on_process("lsof", |_, _| {
-        Ok(ProcessOutput { status: Some(1), stdout: "p1\ncnode\nn*:3000\n".into(), stderr: "can't stat".into() })
+    ide.host.on_process("lsof", |args, _| {
+        let stdout = if asks_for_cwds(args) { "p1\nfcwd\nn/project\n" } else { "p1\ncnode\nn*:3000\n" };
+        Ok(ProcessOutput { status: Some(1), stdout: stdout.into(), stderr: "can't stat".into() })
     });
     ide.send(r#"{"op":"detect"}"#).unwrap();
-    assert_eq!(ide.last_state()["detected"], json!([{"port": 3000, "process": "node"}]));
+    assert_eq!(ide.last_state()["detected"], json!([port(3000, "node", Some("/project"), ".", true, false)]));
 }
 
 #[test]
@@ -127,6 +179,25 @@ fn forward_port_offers_the_listening_ports() {
     assert_eq!(timers_len(&ide), 1);
     assert_eq!(ide.last_state()["tunnels"][0]["target"], "localhost:8080");
     assert!(ide.errors().is_empty());
+}
+
+#[test]
+fn forward_port_does_not_offer_hidden_ports() {
+    let mut ide = ide_with_lsof();
+    // The mock refuses a key that is not one of the picker's items.
+    let picked = ide.forward_with(&["5000", "cloudflare"]);
+    assert_eq!(picked, Err(Error::Invalid(r#""5000" is not one of the items"#.into())));
+    assert_eq!(timers_len(&ide), 0);
+}
+
+#[test]
+fn only_hidden_ports_go_straight_to_the_input() {
+    let mut ide = Ide::new();
+    ide.host.on_process("lsof", |args, _| {
+        printed(if asks_for_cwds(args) { "p1\nfcwd\nn/\n" } else { "p1\ncrapportd\nn*:55185\n" })
+    });
+    assert_eq!(ide.forward("4000"), Ok(None));
+    assert_eq!(ide.last_state()["tunnels"][0]["target"], "localhost:4000");
 }
 
 #[test]

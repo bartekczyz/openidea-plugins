@@ -42,6 +42,10 @@ impl Provider for Cloudflare {
         "Cloudflare"
     }
 
+    fn summary(&self) -> &'static str {
+        "Free, no account. A new random URL each start."
+    }
+
     fn program(&self) -> &'static str {
         "cloudflared"
     }

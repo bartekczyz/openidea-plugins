@@ -58,6 +58,8 @@ pub trait Provider {
     fn parse_url(&self, line: &str) -> Option<String>;
     /// Who may open a link: the visibilities the provider offers.
     fn visibilities(&self) -> &'static [Visibility];
+    /// One short sentence on what it costs or needs, for its card in the panel.
+    fn summary(&self) -> &'static str;
     /// What the Tunnels window says about it.
     fn note(&self) -> &'static str {
         PUBLIC_LINK_NOTE
@@ -150,6 +152,19 @@ mod tests {
         let p = provider(ProviderId::Cloudflare);
         assert_eq!((p.name(), p.visibilities()[0].label()), ("Cloudflare", "Public"));
         assert!(!p.keeps_url());
+    }
+
+    #[test]
+    fn every_provider_has_a_one_line_summary() {
+        let summaries: Vec<_> = ProviderId::all().iter().map(|id| provider(*id).summary()).collect();
+        assert_eq!(
+            summaries,
+            [
+                "Free, no account. A new random URL each start.",
+                "Sign in with Microsoft or GitHub. Can keep its URL.",
+                "Uses your tailnet; Funnel makes it public.",
+            ]
+        );
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub(crate) struct ProviderState {
     pub id: &'static str,
     pub name: &'static str,
     pub note: &'static str,
+    /// One short sentence on what it costs or needs.
+    pub summary: &'static str,
     pub available: bool,
     pub reason: Option<String>,
     pub fixes: Vec<&'static str>,
@@ -79,6 +81,7 @@ impl ProviderState {
             id: provider.id().as_str(),
             name: provider.name(),
             note: provider.note(),
+            summary: provider.summary(),
             available: failure.is_none(),
             reason: failure.map(|f| f.message.clone()),
             fixes: failure.map(|f| f.fixes.iter().map(|fix| fix_name(*fix)).collect()).unwrap_or_default(),
@@ -107,6 +110,9 @@ struct TunnelView<'a> {
     #[serde(rename = "providerName")]
     provider_name: &'static str,
     visibility: &'static str,
+    /// The stable id of `visibility`, for the page to pick an icon by.
+    #[serde(rename = "visibilityId")]
+    visibility_id: &'static str,
     #[serde(rename = "keepUrl")]
     keep_url: bool,
     #[serde(rename = "autoStart")]
@@ -126,6 +132,7 @@ impl<'a> TunnelView<'a> {
             provider: t.provider.as_str(),
             provider_name: crate::provider::provider(t.provider).name(),
             visibility: t.visibility.label(),
+            visibility_id: t.visibility.as_str(),
             keep_url: t.keep_url,
             auto_start: t.auto_start,
             status: status_name(t.status),
@@ -215,6 +222,7 @@ fn to_json(value: &impl Serialize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ports::rank;
     use crate::provider::{ProviderId, provider};
     use crate::target::parse as parse_target;
     use crate::tunnel::Visibility;
@@ -345,6 +353,7 @@ mod tests {
                 "id": "cloudflare",
                 "name": "Cloudflare",
                 "note": "Anyone with this link can open it.",
+                "summary": "Free, no account. A new random URL each start.",
                 "available": true,
                 "reason": null,
                 "fixes": [],
@@ -380,13 +389,14 @@ mod tests {
         starting.id = "t4".into();
         let tunnels = [&live, &failed, &stopped, &starting];
         let providers = [cloudflare_state(None)];
-        let detected = [ListeningPort { port: 5173, process: "node".into() }];
+        let node = ListeningPort { folder: Some("/p/web".into()), ..ListeningPort::new(5173, "node", 42) };
+        let detected = rank(vec![node, ListeningPort::new(5000, "claude", 7)], "/p");
         let value = parsed(&state_json("/p", true, &tunnels, &providers, "cloudflare", &detected));
 
         let tunnel_json = |id: &str, status: &str, url: Value, reason: Value| {
             json!({
                 "id": id, "name": "web", "target": "localhost:5173", "provider": "cloudflare",
-                "providerName": "Cloudflare", "visibility": "Public", "status": status,
+                "providerName": "Cloudflare", "visibility": "Public", "visibilityId": "public", "status": status,
                 "keepUrl": false, "autoStart": false, "url": url, "reason": reason, "output": [],
             })
         };
@@ -404,11 +414,15 @@ mod tests {
                 ],
                 "providers": [{
                     "id": "cloudflare", "name": "Cloudflare", "note": "Anyone with this link can open it.",
+                    "summary": "Free, no account. A new random URL each start.",
                     "available": true, "reason": null, "fixes": [],
                     "visibilities": ["Public"], "keepsUrl": false,
                 }],
                 "lastProvider": "cloudflare",
-                "detected": [{"port": 5173, "process": "node"}],
+                "detected": [
+                    {"port": 5173, "process": "node", "folder": "/p/web", "label": "web/", "inProject": true, "hidden": false},
+                    {"port": 5000, "process": "claude", "folder": null, "label": "", "inProject": false, "hidden": true},
+                ],
             })
         );
     }

@@ -12,9 +12,14 @@ Usage
 2. Enter a port (`5173`), `host:port` or an `http(s)` URL (`https://localhost:8443`), then pick **Cloudflare**, **Dev Tunnels** or **Tailscale** (the last one you used comes first). With Cloudflare the plugin runs `cloudflared tunnel --no-autoupdate --url <target>` from the project folder; Dev Tunnels and Tailscale are below.
 3. When cloudflared prints its URL (usually within seconds), a notification shows it, with **Copy Link** and **Open in Browser**. The link is already on the clipboard.
 4. If the tunnel fails or prints no URL within 30 seconds, the notification says why and offers **Retry**, plus **Open Permissions** or **Install cloudflared** when that is the fix.
-5. With `lsof` allowed, the ports your own programs listen on are suggested: **Forward a Port...** first offers them (with the process name, skipping ports already forwarded) next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
+5. With `lsof` allowed, **Port or URL** in the Tunnels window's Forward form suggests the ports your own programs listen on as you type, with the process name and folder (ports already forwarded are skipped). Ports run from this project's folder come first, then the newest. System, app and IDE ports (a working folder of `/`, or the IDE and the Claude agent) are hidden unless you type to search for them. **Forward a Port...** offers the same ports next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
 6. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
 7. Each project's tunnels are remembered (name, target, provider and options, not their links or output): after an IDE restart they are back in the Tunnels window, stopped. A tunnel with **Start when the project opens** starts by itself for the projects open when the IDE starts, and for a project opened later on its first use (a command or the Tunnels window). Removing a tunnel forgets it.
+
+Tunnels window
+--------------
+
+The toolbar and the Forward form stay at the top of the window and the list of tunnels scrolls below them (in a very short window the whole window scrolls instead, the toolbar staying pinned). Each row shows the tunnel's status, link and a visibility icon (public or private). Click a row to edit it in place: name, target, provider and options, a note that changes restart a running tunnel, the tunnel's output, and **Remove** (kept apart from the fields). With no tunnels the window explains what tunnels and providers are; once there are tunnels, the (i) button in the toolbar shows the same explanation.
 
 HTTPS dev servers (self-signed or mkcert) work too: right before a tunnel to a `localhost` or `127.0.0.1` port starts (also on **Retry**, when it starts with the project and after an edit), the plugin checks whether the server uses https and then connects over https. Or type `https://localhost:<port>`.
 

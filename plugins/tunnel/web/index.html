@@ -6,16 +6,40 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div class="toolbar" role="toolbar" aria-label="Tunnels">
-      <button type="button" id="forward-open">Forward a Port</button>
-      <button type="button" id="stop-all" disabled>Stop All</button>
-      <span id="summary" class="summary" aria-live="polite"></span>
+    <div class="top">
+      <div class="toolbar" role="toolbar" aria-label="Tunnels">
+        <button type="button" id="forward-open" class="primary">Forward a Port</button>
+        <button type="button" id="stop-all" disabled>Stop All</button>
+        <span id="summary" class="summary" aria-live="polite"></span>
+        <button type="button" id="about-open" class="icon-button" aria-label="About tunnels" aria-expanded="false" aria-controls="about" hidden>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.25" />
+            <path d="M8 7.25v4" />
+            <circle cx="8" cy="4.9" r="0.4" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="about" class="about" role="dialog" aria-labelledby="about-title" tabindex="-1" hidden>
+        <h2 id="about-title" class="about-title">What are tunnels?</h2>
+        <p class="intro"></p>
+        <h3 class="about-heading">Providers</h3>
+        <ul id="about-providers" class="about-providers"></ul>
+        <h3 class="about-heading">Who can open the link</h3>
+        <ul id="about-visibilities" class="about-visibilities"></ul>
+      </div>
     </div>
 
     <form id="forward-form" class="forward-form" hidden novalidate>
       <div class="form-row">
         <label for="target">Port or URL</label>
-        <input id="target" name="target" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="5173" aria-describedby="add-error" />
+        <div class="combo">
+          <input id="target" name="target" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="5173" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list" aria-describedby="add-error" />
+          <div id="suggest-popup" class="suggest-popup" hidden>
+            <ul id="suggest" class="suggest" role="listbox" aria-label="Listening ports"></ul>
+            <div class="suggest-footer"><span>This project first, then newest</span><span id="suggest-more"></span></div>
+          </div>
+        </div>
         <label for="provider">Provider</label>
         <select id="provider" name="provider"></select>
         <button type="submit" id="forward-submit" class="primary">Forward</button>
@@ -23,67 +47,78 @@
       </div>
       <p id="add-error" class="error" role="alert"></p>
       <p id="provider-note" class="note"></p>
-      <div id="detected" class="detected" hidden><span class="detected-label">Listening now</span><div id="detected-chips" class="chips"></div></div>
       <ul id="unavailable" class="unavailable"></ul>
     </form>
 
-    <div class="main">
-      <div class="list">
-        <div id="empty" class="empty" hidden>
-          <p>No forwarded ports.</p>
-          <button type="button" id="empty-forward" class="link-button">Forward a port to share it with a link</button>
-        </div>
-
-        <div id="table-wrap" class="table-wrap" hidden>
-          <table id="tunnels" class="tunnels" role="grid" aria-label="Forwarded ports">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Local target</th>
-                <th scope="col">Forwarded address</th>
-                <th scope="col">Provider</th>
-                <th scope="col">Visibility</th>
-                <th scope="col">Status</th>
-                <th scope="col"><span class="visually-hidden">Actions</span></th>
-              </tr>
-            </thead>
-            <tbody id="rows"></tbody>
-          </table>
-        </div>
+    <div id="list" class="list">
+      <div id="empty" class="empty" hidden>
+        <svg class="empty-icon" viewBox="0 0 16 16" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.25" />
+          <ellipse cx="8" cy="8" rx="2.75" ry="6.25" />
+          <path d="M1.75 8h12.5" />
+        </svg>
+        <h2 class="empty-title">Share a local port with a link</h2>
+        <p class="intro"></p>
+        <ul id="empty-providers" class="provider-cards" aria-label="Providers"></ul>
+        <button type="button" id="empty-forward" class="primary">Forward a Port</button>
       </div>
 
-      <aside id="details" class="details" aria-labelledby="details-title" hidden>
-        <h2 id="details-title" class="details-title">Details</h2>
-        <div class="field">
-          <label for="d-name">Name</label>
-          <input id="d-name" type="text" autocomplete="off" spellcheck="false" aria-describedby="d-name-error" />
-          <p id="d-name-error" class="error" role="alert"></p>
-        </div>
-        <div class="field">
-          <label for="d-target">Local target</label>
-          <input id="d-target" type="text" class="mono" autocomplete="off" spellcheck="false" aria-describedby="d-target-error" />
-          <p id="d-target-error" class="error" role="alert"></p>
-        </div>
-        <div class="field">
-          <label for="d-provider">Provider</label>
-          <select id="d-provider"></select>
-        </div>
-        <div class="field">
-          <label for="d-visibility">Visibility</label>
-          <select id="d-visibility" aria-describedby="d-note"></select>
-          <p id="d-note" class="note"></p>
-        </div>
-        <label class="check"><input id="d-keep-url" type="checkbox" /> Keep the same URL between restarts</label>
-        <label class="check"><input id="d-auto-start" type="checkbox" /> Start when the project opens</label>
-        <p id="d-error" class="error" role="alert"></p>
-        <p id="d-notice" class="notice" role="status"></p>
-        <div class="details-actions">
-          <button type="button" id="d-remove">Remove</button>
-        </div>
-        <h3 id="d-output-title" class="output-title">Output</h3>
-        <p id="d-output-empty" class="note">No output yet.</p>
-        <pre id="d-output" class="output mono" tabindex="0" aria-labelledby="d-output-title" hidden></pre>
-      </aside>
+      <table id="tunnels" class="tunnels" role="grid" aria-label="Forwarded ports" hidden>
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Local target</th>
+            <th scope="col">Forwarded address</th>
+            <th scope="col">Provider</th>
+            <th scope="col">Status</th>
+            <th scope="col"><span class="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr id="editor" class="editor" hidden>
+            <td colspan="6" class="editor-cell">
+              <div class="editor-body" role="group" aria-label="Edit tunnel">
+                <div class="editor-grid">
+                  <div class="field">
+                    <label for="d-name">Name</label>
+                    <input id="d-name" type="text" autocomplete="off" spellcheck="false" aria-describedby="d-name-error" />
+                    <p id="d-name-error" class="error" role="alert"></p>
+                  </div>
+                  <div class="field">
+                    <label for="d-target">Local target</label>
+                    <input id="d-target" type="text" class="mono" autocomplete="off" spellcheck="false" aria-describedby="d-target-error d-restart" />
+                    <p id="d-target-error" class="error" role="alert"></p>
+                  </div>
+                  <div class="field">
+                    <label for="d-provider">Provider</label>
+                    <select id="d-provider" aria-describedby="d-restart"></select>
+                  </div>
+                  <div class="field">
+                    <label for="d-visibility">Visibility</label>
+                    <select id="d-visibility" aria-describedby="d-note d-restart"></select>
+                    <p id="d-note" class="note"></p>
+                  </div>
+                </div>
+                <p id="d-restart" class="note">Changing the target, provider or visibility restarts a running tunnel.</p>
+                <div class="checks">
+                  <label class="check"><input id="d-keep-url" type="checkbox" /> Keep the same URL between restarts</label>
+                  <label class="check"><input id="d-auto-start" type="checkbox" /> Start when the project opens</label>
+                </div>
+                <p id="d-error" class="error" role="alert"></p>
+                <p id="d-notice" class="notice" role="status"></p>
+                <details id="d-output-section" class="output-section" open>
+                  <summary id="d-output-title">Output</summary>
+                  <p id="d-output-empty" class="note">No output yet.</p>
+                  <pre id="d-output" class="output mono" tabindex="0" aria-labelledby="d-output-title" hidden></pre>
+                </details>
+                <div class="editor-actions">
+                  <button type="button" id="d-remove">Remove</button>
+                </div>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
     <script src="app.js"></script>
