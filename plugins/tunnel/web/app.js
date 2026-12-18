@@ -22,18 +22,19 @@
     detected: byId("detected"),
     chips: byId("detected-chips"),
     unavailable: byId("unavailable"),
+    list: byId("list"),
     empty: byId("empty"),
     emptyForward: byId("empty-forward"),
-    tableWrap: byId("table-wrap"),
+    table: byId("tunnels"),
     rows: byId("rows"),
   };
 
   /**
-   * The details pane of the selected tunnel. Its controls are static, so focus and typed
-   * text survive re-rendering.
+   * The inline editor of the expanded tunnel: one static table row moved under that tunnel's
+   * row (never recreated), so focus and typed text survive re-rendering.
    */
-  const details = {
-    pane: byId("details"),
+  const editor = {
+    row: byId("editor"),
     name: byId("d-name"),
     target: byId("d-target"),
     provider: byId("d-provider"),
@@ -44,16 +45,17 @@
     error: byId("d-error"),
     notice: byId("d-notice"),
     remove: byId("d-remove"),
+    outputSection: byId("d-output-section"),
     outputEmpty: byId("d-output-empty"),
     output: byId("d-output"),
   };
 
   /**
-   * The pane's text fields and their inline error lines, by update field.
+   * The editor's text fields and their inline error lines, by update field.
    */
   const TEXT_FIELDS = {
-    name: { input: details.name, error: byId("d-name-error") },
-    target: { input: details.target, error: byId("d-target-error") },
+    name: { input: editor.name, error: byId("d-name-error") },
+    target: { input: editor.target, error: byId("d-target-error") },
   };
 
   const STATUS_TEXT = { starting: "Starting", live: "Live", failed: "Failed", stopped: "Stopped" };
@@ -90,7 +92,7 @@
   let providersKey = "";
 
   /**
-   * Id of the tunnel the details pane shows; its per-tunnel state below resets when it changes.
+   * Id of the tunnel the editor shows; its per-tunnel state below resets when it changes.
    */
   let shownId = null;
 
@@ -253,7 +255,7 @@
     selectedId = null;
     pendingAdd = false;
     els.error.textContent = "";
-    resetDetails();
+    resetEditor();
   }
 
   /**
@@ -262,17 +264,19 @@
   function render() {
     const active = document.activeElement;
     const focusKey = active && active.dataset ? active.dataset.focusKey : undefined;
-    const inDetails = details.pane.contains(active);
+    const inEditor = editor.row.contains(active);
+    const expandedIndex = dataRows().indexOf(selectedId === null ? null : rowById(selectedId));
 
     renderToolbar();
     renderProviders();
     renderChips();
     renderTable();
-    renderDetails();
+    renderEditor();
 
-    if (inDetails && details.pane.hidden) {
-      // The shown tunnel is gone (removed): keep focus in the table.
-      (els.rows.querySelector("tr") || els.forwardOpen).focus();
+    if (inEditor && editor.row.hidden) {
+      // The shown tunnel is gone (removed): keep focus in the table, on the row in its place.
+      const rows = dataRows();
+      (rows[Math.min(expandedIndex, rows.length - 1)] || els.forwardOpen).focus();
       return;
     }
     if (!focusKey) {
@@ -286,7 +290,7 @@
       els.target.focus();
     } else if (focusKey.startsWith("row:") || focusKey.startsWith("act:")) {
       // The focused control is gone (row removed or action changed): keep focus in the table.
-      const row = (selectedId && rowById(selectedId)) || els.rows.querySelector("tr");
+      const row = (selectedId && rowById(selectedId)) || dataRows()[0];
       (row || els.forwardOpen).focus();
     }
   }
@@ -416,7 +420,16 @@
   }
 
   /**
-   * Renders the table or the empty state.
+   * The tunnel rows in table order (the editor row left out).
+   */
+  function dataRows() {
+    return Array.from(els.rows.querySelectorAll("tr[data-id]"));
+  }
+
+  /**
+   * Renders the table or the empty state. Rows are reconciled by tunnel id (reused, filled in
+   * place, moved only when out of order) and the editor row sits right after the expanded
+   * row, so the editor is never detached while it holds focus.
    */
   function renderTable() {
     const tunnels = state.tunnels;
@@ -424,8 +437,26 @@
       selectedId = null;
     }
     els.empty.hidden = !received || tunnels.length > 0;
-    els.tableWrap.hidden = tunnels.length === 0;
-    els.rows.replaceChildren(...tunnels.map(renderRow));
+    els.table.hidden = tunnels.length === 0;
+
+    const rows = tunnels.map((tunnel) => {
+      const id = String(tunnel.id);
+      const row = rowById(id) || el("tr", { role: "row", tabindex: "0", dataset: { id, focusKey: `row:${id}` } });
+      fillRow(row, tunnel);
+      return row;
+    });
+    for (const row of dataRows()) {
+      if (!rows.includes(row)) {
+        row.remove();
+      }
+    }
+    const wanted = rows.flatMap((row) => (row.dataset.id === selectedId ? [row, editor.row] : [row]));
+    wanted.forEach((node, index) => {
+      const current = els.rows.children[index];
+      if (current !== node) {
+        els.rows.insertBefore(node, current || null);
+      }
+    });
   }
 
   /**
@@ -436,42 +467,139 @@
   }
 
   /**
-   * Renders one tunnel row.
+   * Creates an inline SVG icon (16 by 16 viewBox, drawn with `currentColor`) from
+   * `[tag, attributes]` shapes.
    */
-  function renderRow(tunnel) {
-    const id = String(tunnel.id);
-    const live = tunnel.status === "live" && typeof tunnel.url === "string";
-    const row = el("tr", {
-      role: "row",
-      tabindex: "0",
-      "aria-selected": String(id === selectedId),
-      dataset: { id, focusKey: `row:${id}` },
-    });
+  function svgIcon(shapes, props) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(namespace, "svg");
+    const attributes = {
+      viewBox: "0 0 16 16",
+      width: "14",
+      height: "14",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.3",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      ...props,
+    };
+    for (const [key, value] of Object.entries(attributes)) {
+      svg.setAttribute(key, value);
+    }
+    for (const [tag, shapeAttributes] of shapes) {
+      const shape = document.createElementNS(namespace, tag);
+      for (const [key, value] of Object.entries(shapeAttributes)) {
+        shape.setAttribute(key, value);
+      }
+      svg.append(shape);
+    }
+    return svg;
+  }
 
-    let address;
+  /**
+   * Visibility icons by `visibilityId`: their accessible text and shapes.
+   */
+  const VISIBILITY_ICONS = {
+    public: {
+      label: "Public: anyone with the link",
+      shapes: [
+        ["circle", { cx: "8", cy: "8", r: "6.25" }],
+        ["ellipse", { cx: "8", cy: "8", rx: "2.75", ry: "6.25" }],
+        ["path", { d: "M1.75 8h12.5" }],
+      ],
+    },
+    private: {
+      label: "Private: only you",
+      shapes: [
+        ["rect", { x: "3.25", y: "7", width: "9.5", height: "6.75", rx: "1.25" }],
+        ["path", { d: "M5.5 7V5a2.5 2.5 0 0 1 5 0v2" }],
+      ],
+    },
+    tenant: {
+      label: "Organization: your organization",
+      shapes: [
+        ["circle", { cx: "6", cy: "5.5", r: "2.25" }],
+        ["path", { d: "M2 13.75c0-2.2 1.8-4 4-4s4 1.8 4 4" }],
+        ["circle", { cx: "11.5", cy: "6", r: "1.75" }],
+        ["path", { d: "M11 9.75c1.9 0 3.25 1.6 3.25 3.5" }],
+      ],
+    },
+    tailnet: {
+      label: "Tailnet: your tailnet devices",
+      shapes: [
+        ["circle", { cx: "8", cy: "3.5", r: "1.75" }],
+        ["circle", { cx: "3.5", cy: "12", r: "1.75" }],
+        ["circle", { cx: "12.5", cy: "12", r: "1.75" }],
+        ["path", { d: "M7.2 5.1 4.3 10.4M8.8 5.1l2.9 5.3M5.25 12h5.5" }],
+      ],
+    },
+  };
+
+  /**
+   * The visibility icon of a tunnel, with its text as `aria-label` and tooltip; null for
+   * an unknown visibility.
+   */
+  function visibilityIcon(tunnel) {
+    const icon = VISIBILITY_ICONS[tunnel.visibilityId];
+    if (!icon) {
+      return null;
+    }
+    const svg = svgIcon(icon.shapes, { class: "visibility-icon", role: "img", "aria-label": icon.label });
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    title.textContent = icon.label;
+    svg.prepend(title);
+    return svg;
+  }
+
+  /**
+   * The Forwarded address cell: visibility icon, then the link, URL or failure reason.
+   */
+  function addressCell(tunnel, live) {
+    const id = String(tunnel.id);
+    let content;
     if (live && /^https?:\/\//i.test(tunnel.url)) {
-      const link = el("a", { href: tunnel.url, class: "mono", text: tunnel.url, dataset: { focusKey: `act:${id}:link` } });
-      link.addEventListener("click", (event) => {
+      content = el("a", { href: tunnel.url, class: "mono", text: tunnel.url, dataset: { focusKey: `act:${id}:link` } });
+      content.addEventListener("click", (event) => {
         event.preventDefault();
         send({ op: "open", id });
       });
-      link.addEventListener("auxclick", (event) => event.preventDefault());
-      address = cell(null, [link]);
+      content.addEventListener("auxclick", (event) => event.preventDefault());
     } else if (live) {
-      address = cell({ class: "mono", text: tunnel.url });
+      content = el("span", { class: "mono", text: tunnel.url });
     } else {
       const reason = tunnel.reason == null ? "" : String(tunnel.reason);
-      address = cell(null, [el("span", { class: "reason", title: reason, text: reason })]);
+      content = el("span", { class: "reason", title: reason, text: reason });
     }
+    const icon = visibilityIcon(tunnel);
+    return cell(null, [el("span", { class: "address" }, icon ? [icon, content] : [content])]);
+  }
 
-    const status = String(tunnel.status);
-    const statusCell = cell(null, [
-      el("span", { class: `status status-${status}` }, [
-        el("span", { class: "dot", "aria-hidden": "true" }),
-        el("span", { text: STATUS_TEXT[status] || status }),
-      ]),
-    ]);
+  /**
+   * The Name cell: expand chevron and name.
+   */
+  function nameCell(tunnel, expanded) {
+    const name = String(tunnel.name);
+    const chevron = el(
+      "button",
+      {
+        type: "button",
+        class: "chevron",
+        tabindex: "-1",
+        "aria-expanded": String(expanded),
+        "aria-controls": "editor",
+        "aria-label": `Edit ${name}`,
+      },
+      [svgIcon([["path", { d: "M6 3.5 10.5 8 6 12.5" }]], { "aria-hidden": "true", width: "12", height: "12" })],
+    );
+    return cell({ class: "name" }, [el("span", { class: "name-inner" }, [chevron, el("span", { text: name })])]);
+  }
 
+  /**
+   * The row actions: Copy (live), then Stop, Start or Retry.
+   */
+  function rowActions(tunnel, live) {
+    const id = String(tunnel.id);
     const actions = [];
     if (live) {
       actions.push(button("Copy", `act:${id}:copy`, () => send({ op: "copy", id })));
@@ -485,29 +613,63 @@
     if (tunnel.status === "failed") {
       actions.push(button("Retry", `act:${id}:start`, () => send({ op: "start", id })));
     }
-    actions.push(button("Remove", `act:${id}:remove`, () => send({ op: "remove", id })));
-
-    row.append(
-      cell({ text: String(tunnel.name) }),
-      cell({ class: "mono", text: String(tunnel.target) }),
-      address,
-      cell({ text: String(tunnel.providerName || tunnel.provider) }),
-      cell({ text: String(tunnel.visibility || "") }),
-      statusCell,
-      cell({ class: "actions" }, actions),
-    );
-    return row;
+    return actions;
   }
 
   /**
-   * Selects a row by tunnel id.
+   * Fills one tunnel row in place with its current cells.
+   */
+  function fillRow(row, tunnel) {
+    const expanded = String(tunnel.id) === selectedId;
+    const live = tunnel.status === "live" && typeof tunnel.url === "string";
+    const status = String(tunnel.status);
+    row.setAttribute("aria-selected", String(expanded));
+    row.replaceChildren(
+      nameCell(tunnel, expanded),
+      cell({ class: "mono", text: String(tunnel.target) }),
+      addressCell(tunnel, live),
+      cell({ text: String(tunnel.providerName || tunnel.provider) }),
+      cell(null, [
+        el("span", { class: `status status-${status}` }, [
+          el("span", { class: "dot", "aria-hidden": "true" }),
+          el("span", { text: STATUS_TEXT[status] || status }),
+        ]),
+      ]),
+      cell({ class: "actions" }, rowActions(tunnel, live)),
+    );
+  }
+
+  /**
+   * Expands a tunnel's row (null collapses), moving the editor under it and scrolling the
+   * row and as much of its editor as fits into view.
    */
   function select(id) {
     selectedId = id;
-    for (const row of els.rows.querySelectorAll("tr")) {
-      row.setAttribute("aria-selected", String(row.dataset.id === id));
+    render();
+    const row = id === null ? null : rowById(id);
+    if (row) {
+      reveal(row);
     }
-    renderDetails();
+  }
+
+  /**
+   * Scrolls the list (only it: `scrollIntoView` would also scroll the IDE around this frame)
+   * so the expanded row shows below the sticky header with as much of its editor as fits.
+   */
+  function reveal(row) {
+    const view = els.list.getBoundingClientRect();
+    const top = view.top + els.table.tHead.offsetHeight;
+    const rowTop = row.getBoundingClientRect().top;
+    const editorBottom = editor.row.getBoundingClientRect().bottom;
+    const delta = Math.min(Math.max(0, editorBottom - view.bottom), rowTop - top);
+    els.list.scrollTop += delta;
+  }
+
+  /**
+   * Expands a collapsed row or collapses the expanded one.
+   */
+  function toggle(id) {
+    select(id === selectedId ? null : id);
   }
 
   /**
@@ -525,9 +687,9 @@
   }
 
   /**
-   * Forgets the pane's per-tunnel state: typed text, errors, notice and pending updates.
+   * Forgets the editor's per-tunnel state: typed text, errors, notice and pending updates.
    */
-  function resetDetails() {
+  function resetEditor() {
     shownId = null;
     dirty = { name: false, target: false };
     rejected = { name: null, target: null };
@@ -536,27 +698,27 @@
     for (const field of Object.values(TEXT_FIELDS)) {
       field.error.textContent = "";
     }
-    details.error.textContent = "";
-    details.notice.textContent = "";
+    editor.error.textContent = "";
+    editor.notice.textContent = "";
   }
 
   /**
-   * Shows the selected tunnel in the details pane, or hides the pane.
+   * Shows the expanded tunnel in the editor, or hides the editor.
    */
-  function renderDetails() {
+  function renderEditor() {
     const tunnel = selectedTunnel();
     if (!tunnel) {
       if (shownId !== null) {
-        resetDetails();
+        resetEditor();
       }
-      details.pane.hidden = true;
+      editor.row.hidden = true;
       return;
     }
     if (tunnel.id !== shownId) {
-      resetDetails();
+      resetEditor();
       shownId = tunnel.id;
     }
-    details.pane.hidden = false;
+    editor.row.hidden = false;
 
     syncText("name", String(tunnel.name));
     syncText("target", String(tunnel.target));
@@ -568,7 +730,7 @@
     if (!providers.some(([id]) => id === current)) {
       providers.push([current, String(tunnel.providerName || current)]);
     }
-    setOptions(details.provider, providers, current, isPending("provider"));
+    setOptions(editor.provider, providers, current, isPending("provider"));
 
     const provider = providerOf(tunnel);
     const visibilities = provider && Array.isArray(provider.visibilities) ? provider.visibilities.map(String) : [];
@@ -577,20 +739,20 @@
       visibilities.push(visibility);
     }
     setOptions(
-      details.visibility,
+      editor.visibility,
       visibilities.map((value) => [value, value]),
       visibility,
       isPending("visibility"),
     );
-    details.visibility.disabled = visibilities.length <= 1;
-    details.note.textContent = provider && provider.note ? String(provider.note) : "";
+    editor.visibility.disabled = visibilities.length <= 1;
+    editor.note.textContent = provider && provider.note ? String(provider.note) : "";
 
     if (!isPending("keepUrl")) {
-      details.keepUrl.checked = tunnel.keepUrl === true;
+      editor.keepUrl.checked = tunnel.keepUrl === true;
     }
-    details.keepUrl.disabled = !(provider && provider.keepsUrl === true);
+    editor.keepUrl.disabled = !(provider && provider.keepsUrl === true);
     if (!isPending("autoStart")) {
-      details.autoStart.checked = tunnel.autoStart === true;
+      editor.autoStart.checked = tunnel.autoStart === true;
     }
 
     renderOutput(tunnel);
@@ -633,9 +795,9 @@
   function renderOutput(tunnel) {
     const lines = Array.isArray(tunnel.output) ? tunnel.output.map(String) : [];
     const text = lines.join("\n");
-    const out = details.output;
+    const out = editor.output;
     const atBottom = shownOutput === null || out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
-    details.outputEmpty.hidden = lines.length > 0;
+    editor.outputEmpty.hidden = lines.length > 0;
     out.hidden = lines.length === 0;
     if (text === shownOutput) {
       return;
@@ -659,8 +821,8 @@
    */
   function sendUpdate(field, value) {
     pendingUpdates.push({ id: shownId, field, value, seq: stateSeq });
-    details.error.textContent = "";
-    details.notice.textContent = "";
+    editor.error.textContent = "";
+    editor.notice.textContent = "";
     send({ op: "update", id: shownId, [field]: value });
   }
 
@@ -721,7 +883,7 @@
   }
 
   /**
-   * Handles the reply to an `update`: an error stays next to its field, a notice in the pane.
+   * Handles the reply to an `update`: an error stays next to its field, a notice in the editor.
    */
   function onUpdateResult(message) {
     if (message.project !== project) {
@@ -741,16 +903,16 @@
         dirty[request.field] = false;
       }
     } else if (error) {
-      details.error.textContent = error;
+      editor.error.textContent = error;
     }
     if (!error && message.notice != null) {
-      details.notice.textContent = String(message.notice);
+      editor.notice.textContent = String(message.notice);
     }
     // After an error the state is the tunnel's unchanged value; after a success it is
     // current only when a state came after the request (else the next state shows it, and
     // rendering now would flash the old value).
     if (error || stateSeq > request.seq) {
-      renderDetails();
+      renderEditor();
     }
   }
 
@@ -774,34 +936,69 @@
 
   els.rows.addEventListener("click", (event) => {
     const row = rowOf(event);
-    if (row) {
-      select(row.dataset.id);
+    // A second click of a double-click opens the URL (dblclick) and keeps the row as it is.
+    if (!row || event.detail > 1) {
+      return;
     }
+    const control = event.target.closest("button, a, input, select");
+    if (control && !control.classList.contains("chevron")) {
+      return;
+    }
+    toggle(row.dataset.id);
+    row.focus();
   });
 
   els.rows.addEventListener("dblclick", (event) => {
     const row = rowOf(event);
-    if (row && !event.target.closest("button, a")) {
+    if (row && !event.target.closest("button:not(.chevron), a")) {
       openIfLive(row.dataset.id);
     }
   });
 
-  els.rows.addEventListener("keydown", (event) => {
-    const row = rowOf(event);
-    if (!row || event.target !== row) {
+  /**
+   * Moves focus to the tunnel row above or below; the expansion follows when a row is expanded.
+   */
+  function moveFocus(row, step) {
+    const rows = dataRows();
+    const next = rows[rows.indexOf(row) + step];
+    if (!next) {
       return;
     }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      openIfLive(row.dataset.id);
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const next = event.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
-      if (next) {
-        event.preventDefault();
-        select(next.dataset.id);
-        next.focus();
-      }
+    if (selectedId !== null) {
+      select(next.dataset.id);
     }
+    next.focus();
+  }
+
+  /**
+   * Row keys: Enter opens a live URL, Space toggles, ArrowRight expands, ArrowLeft collapses,
+   * ArrowUp and ArrowDown move.
+   */
+  const ROW_KEYS = {
+    Enter: (row) => openIfLive(row.dataset.id),
+    " ": (row) => toggle(row.dataset.id),
+    ArrowRight: (row) => {
+      if (row.dataset.id !== selectedId) {
+        select(row.dataset.id);
+      }
+    },
+    ArrowLeft: (row) => {
+      if (row.dataset.id === selectedId) {
+        select(null);
+      }
+    },
+    ArrowDown: (row) => moveFocus(row, 1),
+    ArrowUp: (row) => moveFocus(row, -1),
+  };
+
+  els.rows.addEventListener("keydown", (event) => {
+    const row = rowOf(event);
+    const handler = ROW_KEYS[event.key];
+    if (!row || event.target !== row || !handler) {
+      return;
+    }
+    event.preventDefault();
+    handler(row);
   });
 
   /**
@@ -854,11 +1051,17 @@
       }
     });
   }
-  details.provider.addEventListener("change", () => changeField("provider", details.provider.value));
-  details.visibility.addEventListener("change", () => changeField("visibility", details.visibility.value));
-  details.keepUrl.addEventListener("change", () => changeField("keepUrl", details.keepUrl.checked));
-  details.autoStart.addEventListener("change", () => changeField("autoStart", details.autoStart.checked));
-  details.remove.addEventListener("click", () => {
+  editor.provider.addEventListener("change", () => changeField("provider", editor.provider.value));
+  editor.visibility.addEventListener("change", () => changeField("visibility", editor.visibility.value));
+  editor.keepUrl.addEventListener("change", () => changeField("keepUrl", editor.keepUrl.checked));
+  editor.autoStart.addEventListener("change", () => changeField("autoStart", editor.autoStart.checked));
+  editor.outputSection.addEventListener("toggle", () => {
+    // A closed section has no layout, so the view could not follow new lines meanwhile.
+    if (editor.outputSection.open) {
+      editor.output.scrollTop = editor.output.scrollHeight;
+    }
+  });
+  editor.remove.addEventListener("click", () => {
     if (shownId !== null) {
       send({ op: "remove", id: shownId });
     }

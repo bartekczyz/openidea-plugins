@@ -4,6 +4,7 @@
 
 html,
 body {
+  height: 100%;
   margin: 0;
   background: transparent;
   color: var(--openidea-fg);
@@ -11,10 +12,17 @@ body {
   font-size: var(--openidea-font-size);
 }
 
+/* One scroll area: the toolbar and the form stay pinned, the list scrolls. */
 body {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.toolbar,
+.forward-form {
+  flex: none;
 }
 
 [hidden] {
@@ -205,28 +213,17 @@ a:hover {
   gap: 8px;
 }
 
-/* Layout: table with the details pane on its right; below it when the window is narrow. */
-
-.main {
-  display: flex;
-  flex: 1;
-}
+/* List: the only scroll area. Its width is the editor's container. */
 
 .list {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1;
   flex-direction: column;
-  min-width: 0;
-}
-
-@media (max-width: 48em) {
-  .main {
-    flex-direction: column;
-  }
-
-  .main:has(> .details:not([hidden])) > .list {
-    flex: none;
-  }
+  min-height: 0;
+  overflow: auto;
+  container-type: inline-size;
+  /* Keeps rows focused by keyboard clear of the sticky header. */
+  scroll-padding-top: 2em;
 }
 
 /* Empty state */
@@ -248,18 +245,19 @@ a:hover {
 
 /* Table */
 
-.table-wrap {
-  overflow-x: auto;
-}
-
 .tunnels {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 .tunnels th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   padding: 3px 8px;
   border-bottom: 1px solid var(--openidea-border);
+  background: var(--openidea-bg);
   color: var(--openidea-fg-muted);
   font-weight: normal;
   text-align: left;
@@ -275,7 +273,7 @@ a:hover {
   cursor: default;
 }
 
-.tunnels tbody tr:hover {
+.tunnels tbody tr[data-id]:hover {
   background: var(--openidea-bg-hover);
 }
 
@@ -286,6 +284,49 @@ a:hover {
 
 .tunnels tbody tr:focus-visible {
   outline-offset: -2px;
+}
+
+.tunnels td.name {
+  padding-left: 2px;
+}
+
+.name-inner,
+.address {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chevron {
+  display: inline-flex;
+  padding: 2px;
+  border: none;
+  background: none;
+  color: var(--openidea-fg-muted);
+}
+
+.chevron:hover:not(:disabled) {
+  background: none;
+  color: var(--openidea-fg);
+}
+
+.chevron svg {
+  transition: transform 0.12s ease-out;
+}
+
+.chevron[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron svg {
+    transition: none;
+  }
+}
+
+.visibility-icon {
+  flex: none;
+  color: var(--openidea-fg-muted);
 }
 
 .tunnels .reason {
@@ -300,36 +341,39 @@ a:hover {
   margin-left: 4px;
 }
 
-/* Details pane */
+/* Inline editor: under the expanded row, as wide as the visible list even when the table
+   scrolls sideways. */
 
-.details {
+.tunnels td.editor-cell {
+  padding: 0;
+  border-bottom: 1px solid var(--openidea-border);
+  background: var(--openidea-bg-elevated);
+  white-space: normal;
+}
+
+.editor-body {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
   display: flex;
-  flex: 0 0 20em;
   flex-direction: column;
   gap: 6px;
-  min-width: 0;
-  padding: 6px 8px;
-  border-left: 1px solid var(--openidea-border);
+  width: 100cqi;
+  max-width: 64em;
+  padding: 8px 8px 8px 24px;
+  container: editor / inline-size;
 }
 
-@media (max-width: 48em) {
-  .details {
-    flex: none;
-    border-top: 1px solid var(--openidea-border);
-    border-left: none;
+.editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+@container editor (max-width: 34em) {
+  .editor-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
-}
-
-.details-title,
-.output-title {
-  margin: 0;
-  color: var(--openidea-fg-muted);
-  font-size: inherit;
-  font-weight: normal;
-}
-
-.output-title {
-  margin-top: 4px;
 }
 
 .field {
@@ -348,22 +392,28 @@ a:hover {
   opacity: 0.6;
 }
 
-.details p {
+.editor-body p {
   margin: 0;
 }
 
-.details .note:empty {
+.editor-body .note:empty {
   display: none;
 }
 
 /* Empty live regions stay rendered (but invisible) so their next text is announced. */
-.details .error:empty,
-.details .notice:empty {
+.editor-body .error:empty,
+.editor-body .notice:empty {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+}
+
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
 }
 
 .check {
@@ -384,9 +434,20 @@ a:hover {
   color: var(--openidea-info);
 }
 
-.details-actions {
+.output-section {
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.output-section summary {
+  width: fit-content;
+  color: var(--openidea-fg-muted);
+  cursor: default;
+}
+
+.output-section[open] summary {
+  margin-bottom: 4px;
 }
 
 .output {
@@ -399,6 +460,12 @@ a:hover {
   background: var(--openidea-bg-input);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
 }
 
 /* Status */
