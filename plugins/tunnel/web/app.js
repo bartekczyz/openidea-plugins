@@ -299,6 +299,7 @@
     const active = document.activeElement;
     const focusKey = active && active.dataset ? active.dataset.focusKey : undefined;
     const inEditor = editor.row.contains(active);
+    const onStopAll = active === els.stopAll;
     const expandedIndex = dataRows().indexOf(selectedId === null ? null : rowById(selectedId));
 
     renderToolbar();
@@ -308,6 +309,11 @@
     renderExplainers();
     renderEditor();
 
+    if (onStopAll && els.stopAll.disabled) {
+      // Nothing left to stop: focus moves on once the toolbar and empty state are settled.
+      forwardButton().focus();
+      return;
+    }
     if (inEditor && editor.row.hidden) {
       // The shown tunnel is gone (removed): keep focus in the table, on the row in its place.
       const rows = dataRows();
@@ -328,10 +334,14 @@
   }
 
   /**
-   * The visible control that opens the Forward form: the toolbar's button, or the empty
-   * state's when there are no tunnels (the toolbar is hidden then).
+   * A visible control to park focus on: the form's target field while the form is open,
+   * else the toolbar's Forward a Port button, or the empty state's when there are no
+   * tunnels (the toolbar and the empty state's hidden counterpart are not focusable).
    */
   function forwardButton() {
+    if (!els.form.hidden) {
+      return els.target;
+    }
     return els.toolbar.hidden ? els.emptyForward : els.forwardOpen;
   }
 
@@ -345,9 +355,6 @@
     els.summary.textContent = `${live} live · ${state.tunnels.length} forwarded`;
     const disabled = !state.tunnels.some(isActive);
     els.stopAll.disabled = disabled;
-    if (disabled && document.activeElement === els.stopAll) {
-      forwardButton().focus();
-    }
   }
 
   /**
@@ -741,7 +748,8 @@
       return cell(null, [label]);
     }
     const svg = svgIcon(icon.shapes, { class: "visibility-icon", "aria-hidden": "true" });
-    return cell(null, [el("span", { class: "visibility", title: `${icon.name}: ${icon.meaning}` }, [svg, label])]);
+    const meaning = el("span", { class: "visually-hidden", text: `: ${icon.meaning}` });
+    return cell(null, [el("span", { class: "visibility", title: `${icon.name}: ${icon.meaning}` }, [svg, label, meaning])]);
   }
 
   /**
@@ -774,7 +782,7 @@
     if (hide) {
       closeAbout(false);
       if (hadFocus) {
-        els.emptyForward.focus();
+        forwardButton().focus();
       }
     }
   }
@@ -790,7 +798,7 @@
     if (open) {
       els.about.focus();
     } else if (restoreFocus || hadFocus) {
-      (els.aboutOpen.hidden ? els.emptyForward : els.aboutOpen).focus();
+      (els.aboutOpen.hidden ? forwardButton() : els.aboutOpen).focus();
     }
   }
 

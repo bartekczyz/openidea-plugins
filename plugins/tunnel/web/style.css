@@ -347,6 +347,11 @@ a:hover {
   white-space: nowrap;
 }
 
+.suggest-uptime::before {
+  content: "·";
+  margin-right: 6px;
+}
+
 .pill {
   flex: none;
   margin-left: auto;
