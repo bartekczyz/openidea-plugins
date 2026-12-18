@@ -358,15 +358,19 @@ a:hover {
   color: var(--openidea-fg-muted);
 }
 
+/* Right-aligned in a fixed slot after the pill, so uptimes and pills line up. */
 .suggest-uptime {
   flex: none;
+  min-width: 10ch;
+  margin-left: auto;
   color: var(--openidea-fg-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 
-.suggest-uptime::before {
-  content: "·";
-  margin-right: 6px;
+.pill + .suggest-uptime {
+  margin-left: 0;
 }
 
 .pill {

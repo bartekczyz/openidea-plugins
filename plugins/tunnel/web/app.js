@@ -460,7 +460,8 @@
   }
 
   /**
-   * Creates one suggestion: port, process, folder label, uptime and a "this project" pill.
+   * Creates one suggestion: port, process and folder label, then on the right a "this project"
+   * pill and the uptime.
    */
   function suggestOption(item) {
     const port = String(item.port);
@@ -472,11 +473,11 @@
     if (label) {
       parts.push(el("span", { class: "suggest-label", text: label, title: label }));
     }
-    if (typeof item.uptime === "string" && item.uptime) {
-      parts.push(el("span", { class: "suggest-uptime", text: `up ${item.uptime}` }));
-    }
     if (item.inProject === true) {
       parts.push(el("span", { class: "pill", text: "this project" }));
+    }
+    if (typeof item.uptime === "string" && item.uptime) {
+      parts.push(el("span", { class: "suggest-uptime", text: `up ${item.uptime}` }));
     }
     return el("li", { id: optionId(item.port), role: "option", "aria-selected": "false", dataset: { port } }, parts);
   }
