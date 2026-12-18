@@ -9,6 +9,7 @@
   const byId = (id) => document.getElementById(id);
 
   const els = {
+    toolbar: document.querySelector(".toolbar"),
     forwardOpen: byId("forward-open"),
     stopAll: byId("stop-all"),
     summary: byId("summary"),
@@ -298,6 +299,8 @@
     const active = document.activeElement;
     const focusKey = active && active.dataset ? active.dataset.focusKey : undefined;
     const inEditor = editor.row.contains(active);
+    const onStopAll = active === els.stopAll;
+    const inToolbar = els.toolbar.contains(active);
     const expandedIndex = dataRows().indexOf(selectedId === null ? null : rowById(selectedId));
 
     renderToolbar();
@@ -307,10 +310,16 @@
     renderExplainers();
     renderEditor();
 
+    if ((onStopAll && els.stopAll.disabled) || (inToolbar && els.toolbar.hidden)) {
+      // Nothing left to stop, or the toolbar hid (no tunnels left): focus moves on once the
+      // toolbar and the empty state are settled.
+      forwardButton().focus();
+      return;
+    }
     if (inEditor && editor.row.hidden) {
       // The shown tunnel is gone (removed): keep focus in the table, on the row in its place.
       const rows = dataRows();
-      (rows[Math.min(expandedIndex, rows.length - 1)] || els.forwardOpen).focus();
+      (rows[Math.min(expandedIndex, rows.length - 1)] || forwardButton()).focus();
       return;
     }
     if (!focusKey) {
@@ -322,20 +331,31 @@
     } else if (focusKey.startsWith("row:") || focusKey.startsWith("act:")) {
       // The focused control is gone (row removed or action changed): keep focus in the table.
       const row = (selectedId && rowById(selectedId)) || dataRows()[0];
-      (row || els.forwardOpen).focus();
+      (row || forwardButton()).focus();
     }
   }
 
   /**
-   * Updates the summary and the Stop All button.
+   * A visible control to park focus on: the form's target field while the form is open,
+   * else the toolbar's Forward a Port button, or the empty state's when there are no
+   * tunnels (the toolbar and the empty state's hidden counterpart are not focusable).
+   */
+  function forwardButton() {
+    if (!els.form.hidden) {
+      return els.target;
+    }
+    return els.toolbar.hidden ? els.emptyForward : els.forwardOpen;
+  }
+
+  /**
+   * Updates the summary and the Stop All button; the toolbar shows only with tunnels, the
+   * empty state having its own Forward a Port button.
    */
   function renderToolbar() {
+    els.toolbar.hidden = !received || state.tunnels.length === 0;
     const live = state.tunnels.filter((tunnel) => tunnel.status === "live").length;
     els.summary.textContent = `${live} live · ${state.tunnels.length} forwarded`;
     const disabled = !state.tunnels.some(isActive);
-    if (disabled && document.activeElement === els.stopAll) {
-      els.forwardOpen.focus();
-    }
     els.stopAll.disabled = disabled;
   }
 
@@ -440,7 +460,8 @@
   }
 
   /**
-   * Creates one suggestion: port, process, folder label and a "this project" pill.
+   * Creates one suggestion: port, process and folder label, then on the right a "this project"
+   * pill and the uptime.
    */
   function suggestOption(item) {
     const port = String(item.port);
@@ -455,7 +476,25 @@
     if (item.inProject === true) {
       parts.push(el("span", { class: "pill", text: "this project" }));
     }
+    if (typeof item.uptime === "string" && item.uptime) {
+      parts.push(el("span", { class: "suggest-uptime", text: `up ${item.uptime}` }));
+    }
     return el("li", { id: optionId(item.port), role: "option", "aria-selected": "false", dataset: { port } }, parts);
+  }
+
+  /**
+   * The options for `items` (in the plugin's order: this project's ports, then the others),
+   * with a separator line between the two groups.
+   */
+  function suggestOptions(items) {
+    const options = [];
+    items.forEach((item, index) => {
+      if (index > 0 && items[index - 1].inProject === true && item.inProject !== true) {
+        options.push(el("li", { class: "suggest-separator", role: "none" }));
+      }
+      options.push(suggestOption(item));
+    });
+    return options;
   }
 
   /**
@@ -470,7 +509,7 @@
     const open = items.length > 0;
     const key = JSON.stringify(items);
     if (els.suggest.dataset.options !== key) {
-      els.suggest.replaceChildren(...items.map(suggestOption));
+      els.suggest.replaceChildren(...suggestOptions(items));
       els.suggest.dataset.options = key;
     }
     const hiddenCount = state.detected.filter((item) => item.hidden).length;
@@ -479,7 +518,7 @@
     els.suggestPopup.hidden = !open;
     els.target.setAttribute("aria-expanded", String(open));
 
-    for (const option of els.suggest.children) {
+    for (const option of els.suggest.querySelectorAll("[role=option]")) {
       option.setAttribute("aria-selected", String(Number(option.dataset.port) === activePort));
     }
     if (activePort === null) {
@@ -612,7 +651,7 @@
     if (selectedId && !tunnels.some((tunnel) => tunnel.id === selectedId)) {
       selectedId = null;
     }
-    els.empty.hidden = !received || tunnels.length > 0;
+    els.empty.hidden = !received || tunnels.length > 0 || !els.form.hidden;
     els.table.hidden = tunnels.length === 0;
 
     const rows = tunnels.map((tunnel) => {
@@ -717,20 +756,18 @@
   };
 
   /**
-   * The visibility icon of a tunnel, with its text as `aria-label` and tooltip; null for
-   * an unknown visibility.
+   * The Visibility cell: icon, then the label; the tooltip says who can open the link. An
+   * unknown visibility shows just its label.
    */
-  function visibilityIcon(tunnel) {
+  function visibilityCell(tunnel) {
     const icon = VISIBILITY_ICONS[tunnel.visibilityId];
+    const label = el("span", { text: String(tunnel.visibility) });
     if (!icon) {
-      return null;
+      return cell(null, [label]);
     }
-    const label = `${icon.name}: ${icon.meaning}`;
-    const svg = svgIcon(icon.shapes, { class: "visibility-icon", role: "img", "aria-label": label });
-    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = label;
-    svg.prepend(title);
-    return svg;
+    const svg = svgIcon(icon.shapes, { class: "visibility-icon", "aria-hidden": "true" });
+    const meaning = el("span", { class: "visually-hidden", text: `: ${icon.meaning}` });
+    return cell(null, [el("span", { class: "visibility", title: `${icon.name}: ${icon.meaning}` }, [svg, label, meaning])]);
   }
 
   /**
@@ -763,7 +800,7 @@
     if (hide) {
       closeAbout(false);
       if (hadFocus) {
-        els.emptyForward.focus();
+        forwardButton().focus();
       }
     }
   }
@@ -779,7 +816,7 @@
     if (open) {
       els.about.focus();
     } else if (restoreFocus || hadFocus) {
-      (els.aboutOpen.hidden ? els.emptyForward : els.aboutOpen).focus();
+      (els.aboutOpen.hidden ? forwardButton() : els.aboutOpen).focus();
     }
   }
 
@@ -793,7 +830,7 @@
   }
 
   /**
-   * The Forwarded address cell: visibility icon, then the link, URL or failure reason.
+   * The Forwarded address cell: the link, URL or failure reason.
    */
   function addressCell(tunnel, live) {
     const id = String(tunnel.id);
@@ -811,8 +848,7 @@
       const reason = tunnel.reason == null ? "" : String(tunnel.reason);
       content = el("span", { class: "reason", title: reason, text: reason });
     }
-    const icon = visibilityIcon(tunnel);
-    return cell(null, [el("span", { class: "address" }, icon ? [icon, content] : [content])]);
+    return cell(null, [content]);
   }
 
   /**
@@ -836,24 +872,27 @@
   }
 
   /**
-   * The row actions: Copy (live), then Stop, Start or Retry.
+   * The run control of the first column: Stop (red) while starting or live, else Start or
+   * Retry (green).
+   */
+  function runAction(tunnel) {
+    const id = String(tunnel.id);
+    if (isActive(tunnel)) {
+      return button("Stop", `act:${id}:stop`, () => send({ op: "stop", id }), "danger");
+    }
+    const label = tunnel.status === "failed" ? "Retry" : "Start";
+    return button(label, `act:${id}:start`, () => send({ op: "start", id }), "start");
+  }
+
+  /**
+   * The row actions of the last column: Copy while live.
    */
   function rowActions(tunnel, live) {
     const id = String(tunnel.id);
-    const actions = [];
-    if (live) {
-      actions.push(button("Copy", `act:${id}:copy`, () => send({ op: "copy", id })));
+    if (!live) {
+      return [];
     }
-    if (isActive(tunnel)) {
-      actions.push(button("Stop", `act:${id}:stop`, () => send({ op: "stop", id })));
-    }
-    if (tunnel.status === "stopped") {
-      actions.push(button("Start", `act:${id}:start`, () => send({ op: "start", id })));
-    }
-    if (tunnel.status === "failed") {
-      actions.push(button("Retry", `act:${id}:start`, () => send({ op: "start", id })));
-    }
-    return actions;
+    return [button("Copy", `act:${id}:copy`, () => send({ op: "copy", id }))];
   }
 
   /**
@@ -865,9 +904,11 @@
     const status = String(tunnel.status);
     row.setAttribute("aria-selected", String(expanded));
     row.replaceChildren(
+      cell({ class: "run" }, [runAction(tunnel)]),
       nameCell(tunnel, expanded),
       cell({ class: "mono", text: String(tunnel.target) }),
       addressCell(tunnel, live),
+      visibilityCell(tunnel),
       cell({ text: String(tunnel.providerName || tunnel.provider) }),
       cell(null, [
         el("span", { class: `status status-${status}` }, [
@@ -1247,6 +1288,7 @@
   function openForm() {
     els.form.hidden = false;
     els.error.textContent = "";
+    render();
     detectPending = true;
     // Detect first: the first `state` after opening (which ends `detectPending`) then
     // carries fresh ports, not the ones found before.
@@ -1267,8 +1309,9 @@
     els.target.value = "";
     pendingAdd = false;
     renderFormButtons();
+    render();
     if (hadFocus) {
-      els.forwardOpen.focus();
+      forwardButton().focus();
     }
   }
 

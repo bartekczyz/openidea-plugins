@@ -103,6 +103,24 @@ button.primary:hover:not(:disabled) {
   filter: brightness(1.1);
 }
 
+button.danger {
+  border-color: var(--openidea-danger);
+  color: var(--openidea-danger);
+}
+
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--openidea-danger) 14%, transparent);
+}
+
+button.start {
+  border-color: var(--openidea-success);
+  color: var(--openidea-success);
+}
+
+button.start:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--openidea-success) 14%, transparent);
+}
+
 .link-button {
   padding: 0;
   border: none;
@@ -275,8 +293,9 @@ a:hover {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
+  /* As wide as its longest option (up to the window's edge, see `placeSuggest`). */
   min-width: 100%;
-  width: 30em;
+  width: max-content;
   border: 1px solid var(--openidea-border);
   border-radius: 4px;
   background: var(--openidea-bg-elevated);
@@ -288,8 +307,8 @@ a:hover {
   position: relative;
   flex: 0 1 auto;
   min-height: 0;
-  /* About 8 rows. */
-  max-height: calc(8 * 1.9em);
+  /* About 12 rows. */
+  max-height: calc(12 * 1.9em);
   margin: 0;
   padding: 2px 0;
   overflow-y: auto;
@@ -314,6 +333,13 @@ a:hover {
   background: var(--openidea-bg-selected);
 }
 
+/* Between this project's ports and the others. */
+.suggest-separator {
+  height: 0;
+  margin: 3px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--openidea-fg-muted) 45%, transparent);
+}
+
 .suggest-port {
   flex: none;
   min-width: 5ch;
@@ -330,6 +356,21 @@ a:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--openidea-fg-muted);
+}
+
+/* Right-aligned in a fixed slot after the pill, so uptimes and pills line up. */
+.suggest-uptime {
+  flex: none;
+  min-width: 10ch;
+  margin-left: auto;
+  color: var(--openidea-fg-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pill + .suggest-uptime {
+  margin-left: 0;
 }
 
 .pill {
@@ -504,12 +545,22 @@ a:hover {
   outline-offset: -2px;
 }
 
+.tunnels .run {
+  width: 1px;
+  padding-right: 0;
+}
+
+/* Start, Retry and Stop share one width so the column does not jump. */
+.tunnels td.run button {
+  min-width: 4.5em;
+}
+
 .tunnels td.name {
   padding-left: 2px;
 }
 
 .name-inner,
-.address {
+.visibility {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -577,19 +628,41 @@ a:hover {
   flex-direction: column;
   gap: 6px;
   width: 100cqi;
-  max-width: 64em;
+  max-width: 72em;
   padding: 8px 8px 8px 24px;
   container: editor / inline-size;
 }
 
-.editor-grid {
+/* Two columns: on the left the fields (two by two), the restart note and the options; on the
+   right the output and Remove. Narrow, the output goes below; narrower, one field per row. */
+.editor-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 6px 16px;
+}
+
+.editor-main,
+.editor-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.editor-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 12px;
 }
 
-@container editor (max-width: 34em) {
-  .editor-grid {
+@container editor (max-width: 44em) {
+  .editor-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container editor (max-width: 24em) {
+  .editor-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -630,8 +703,8 @@ a:hover {
 
 .checks {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .check {

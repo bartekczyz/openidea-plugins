@@ -12,7 +12,7 @@ Usage
 2. Enter a port (`5173`), `host:port` or an `http(s)` URL (`https://localhost:8443`), then pick **Cloudflare**, **Dev Tunnels** or **Tailscale** (the last one you used comes first). With Cloudflare the plugin runs `cloudflared tunnel --no-autoupdate --url <target>` from the project folder; Dev Tunnels and Tailscale are below.
 3. When cloudflared prints its URL (usually within seconds), a notification shows it, with **Copy Link** and **Open in Browser**. The link is already on the clipboard.
 4. If the tunnel fails or prints no URL within 30 seconds, the notification says why and offers **Retry**, plus **Open Permissions** or **Install cloudflared** when that is the fix.
-5. With `lsof` allowed, **Port or URL** in the Tunnels window's Forward form suggests the ports your own programs listen on as you type, with the process name and folder (ports already forwarded are skipped). Ports run from this project's folder come first, then the newest. System, app and IDE ports (a working folder of `/`, or the IDE and the Claude agent) are hidden unless you type to search for them. **Forward a Port...** offers the same ports next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
+5. With `lsof` allowed, **Port or URL** in the Tunnels window's Forward form suggests the ports your own programs listen on as you type, with the process name and folder (ports already forwarded are skipped). With `ps` allowed too, each suggestion also shows how long its program has run, and the newest-first order then uses that time instead of a guess from the process id. Ports run from this project's folder come first, then, below a line, the others; each group lists the newest first. System, app and IDE ports (a working folder of `/`, or the IDE and the Claude agent) are hidden unless you type to search for them. **Forward a Port...** offers the same ports next to **Enter a port or URL...**. Without `lsof` (not installed, refused, or not macOS/Linux) the suggestions are simply hidden.
 6. **Stop All Tunnels** ends the current project's tunnels. Closing the project stops them too.
 7. Each project's tunnels are remembered (name, target, provider and options, not their links or output): after an IDE restart they are back in the Tunnels window, stopped. A tunnel with **Start when the project opens** starts by itself for the projects open when the IDE starts, and for a project opened later on its first use (a command or the Tunnels window). Removing a tunnel forgets it.
 
@@ -92,9 +92,10 @@ Permissions
 | `process:devtunnel` (optional, high risk) | Runs devtunnel (Microsoft Dev Tunnels) to share a port with a private, organization or public link. |
 | `process:tailscale` (optional, high risk) | Runs tailscale serve or funnel to share a port with your tailnet or the internet. |
 | `process:lsof` (optional) | Lists the ports your own programs listen on, to suggest them when you forward a port. |
+| `process:ps` (optional) | Shows how long each suggested port's program has been running, to tell a fresh dev server from an old one. |
 | `fs.read:` cloudflared config folders (optional) | Detects a cloudflared config with ingress rules, which would change what a quick tunnel serves. |
 
-Without the optional permissions the plugin still works where it can: a refused `process:cloudflared`, `process:devtunnel` or `process:tailscale` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, and skipping the config folders only disables the ingress warning.
+Without the optional permissions the plugin still works where it can: a refused `process:cloudflared`, `process:devtunnel` or `process:tailscale` is reported with a button to open the permissions; skipping `process:lsof` only hides the port suggestions, skipping `process:ps` only hides the running times, and skipping the config folders only disables the ingress warning.
 
 Development
 -----------

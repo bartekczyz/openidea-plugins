@@ -420,8 +420,8 @@ mod tests {
                 }],
                 "lastProvider": "cloudflare",
                 "detected": [
-                    {"port": 5173, "process": "node", "folder": "/p/web", "label": "web/", "inProject": true, "hidden": false},
-                    {"port": 5000, "process": "claude", "folder": null, "label": "", "inProject": false, "hidden": true},
+                    {"port": 5173, "process": "node", "folder": "/p/web", "label": "web/", "inProject": true, "hidden": false, "uptime": null},
+                    {"port": 5000, "process": "claude", "folder": null, "label": "", "inProject": false, "hidden": true, "uptime": null},
                 ],
             })
         );

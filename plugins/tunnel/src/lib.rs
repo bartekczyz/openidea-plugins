@@ -33,7 +33,8 @@ use crate::host_child::HostChild;
 use crate::login::{Begin, LOGIN_TIMER, SignIn};
 use crate::notify::Message;
 use crate::ports::{
-    ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, cwd_args, parse_cwds, parse_lsof, port_items, rank, suggestions,
+    ENTER_KEY, LSOF, LSOF_ARGS, ListeningPort, PS, cwd_args, elapsed_args, parse_cwds, parse_elapsed, parse_lsof,
+    port_items, rank, suggestions,
 };
 use crate::provider::{Launch, ProviderId, provider};
 use crate::saved::Saved;
@@ -139,10 +140,22 @@ fn detect_ports(project: &Project, root: &str) -> Option<Vec<ListeningPort>> {
         .and_then(|args| project.run_process(LSOF, &args, None).ok())
         .map(|output| parse_cwds(&output.stdout))
         .unwrap_or_default();
+    let elapsed = elapsed_times(project, &ports);
     for port in &mut ports {
         port.folder = cwds.get(&port.pid).cloned();
+        port.elapsed = elapsed.get(&port.pid).copied();
     }
     Some(rank(ports, root))
+}
+
+/// How long each of `ports`' processes has run, from the optional `ps`; empty when it can't
+/// tell (refused, failing). Its output is used whatever the exit status: Linux `ps` exits with
+/// 1 when a process is gone.
+fn elapsed_times(project: &Project, ports: &[ListeningPort]) -> HashMap<u32, u64> {
+    elapsed_args(ports)
+        .and_then(|args| project.run_process(PS, &args, None).ok())
+        .map(|output| parse_elapsed(&output.stdout))
+        .unwrap_or_default()
 }
 
 /// Warns when a cloudflared config with ingress rules would override the tunnel.
