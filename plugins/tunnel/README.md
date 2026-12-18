@@ -19,7 +19,7 @@ Usage
 Tunnels window
 --------------
 
-The toolbar stays pinned at the top of the window; the Forward form and the list of tunnels scroll below it. Each row shows the tunnel's status, link and a visibility icon (public or private). Click a row to edit it in place: name, target, provider and options, a note that changes restart a running tunnel, the tunnel's output, and **Remove** (kept apart from the fields). With no tunnels the window explains what tunnels and providers are; once there are tunnels, the (i) button in the toolbar shows the same explanation.
+The toolbar and the Forward form stay at the top of the window and the list of tunnels scrolls below them (in a very short window the whole window scrolls instead, the toolbar staying pinned). Each row shows the tunnel's status, link and a visibility icon (public or private). Click a row to edit it in place: name, target, provider and options, a note that changes restart a running tunnel, the tunnel's output, and **Remove** (kept apart from the fields). With no tunnels the window explains what tunnels and providers are; once there are tunnels, the (i) button in the toolbar shows the same explanation.
 
 HTTPS dev servers (self-signed or mkcert) work too: right before a tunnel to a `localhost` or `127.0.0.1` port starts (also on **Retry**, when it starts with the project and after an edit), the plugin checks whether the server uses https and then connects over https. Or type `https://localhost:<port>`.
 

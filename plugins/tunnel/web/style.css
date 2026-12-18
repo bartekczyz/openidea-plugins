@@ -12,12 +12,19 @@ body {
   font-size: var(--openidea-font-size);
 }
 
-/* One scroll area: the toolbar and the form stay pinned, the list scrolls. */
+/* The toolbar and the form stay at the top, the list scrolls below them. In a window too short
+   for the toolbar, the form and a few rows of the list, the body scrolls instead and the toolbar
+   stays pinned, so the form is never cut off. The root does not scroll (`overflow: hidden`), so
+   the body is the scroll area and the toolbar stays pinned through all of it. */
+html {
+  overflow: hidden;
+}
+
 body {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .top,
@@ -25,9 +32,14 @@ body {
   flex: none;
 }
 
-/* Holds the toolbar and the About popover, which hangs under the toolbar over the list. */
+/* Holds the toolbar and the About popover, which hangs under the toolbar over the list. Pinned
+   (and the popover's containing block) while the window scrolls, above the form, the
+   suggestions (z-index 10) and the list's sticky headers. */
 .top {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--openidea-bg);
 }
 
 [hidden] {
@@ -355,13 +367,14 @@ a:hover {
   gap: 8px;
 }
 
-/* List: the only scroll area. Its width is the editor's container. */
+/* List: the scroll area below the toolbar and the form, never shorter than a few rows. Its width
+   is the editor's container. */
 
 .list {
   display: flex;
   flex: 1;
   flex-direction: column;
-  min-height: 0;
+  min-height: 6em;
   overflow: auto;
   container-type: inline-size;
   /* Keeps rows focused by keyboard clear of the sticky header. */
