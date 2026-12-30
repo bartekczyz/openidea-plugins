@@ -22,6 +22,8 @@ Which repository: from the Git branches popup, the popup's repository; otherwise
 
 Requirements: OpenIDEA 0.1.59 or newer (plugin API 1.22) and git 2.23 or newer.
 
+Versions follow [Semantic Versioning](https://semver.org) since 1.0.0.
+
 Permissions
 -----------
 
