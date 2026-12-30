@@ -39,6 +39,8 @@ Each CLI must be on PATH (or allowed by its full path) and its `process:` permis
 
 Requirements: OpenIDEA with plugin API 1.22 or newer (0.1.59+).
 
+Versions follow [Semantic Versioning](https://semver.org) since 1.0.0.
+
 Usage
 -----
 
@@ -135,7 +137,7 @@ Limits
 - Auto-started Dev Tunnels skip the up-front sign-in check; a signed-out start fails with **Sign In to Dev Tunnels**.
 - If the IDE reclaims the idle plugin and loads it again, auto-start tunnels start again.
 - Port suggestions run `lsof` once when the form opens (the previous suggestions show until it answers); a listener bound to a specific LAN address is suggested as localhost.
-- The cloudflared, devtunnel and tailscale output parsing was written from docs and sources, not recorded from real runs: a first release may miss a format change (failures then show the CLI output).
+- The cloudflared, devtunnel and tailscale output parsing was written from docs and sources, not recorded from real runs, so a CLI update may break it (failures then show the CLI output).
 - Dev Tunnels with a self-signed https origin is untested.
 
 Permissions
