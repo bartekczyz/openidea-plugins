@@ -1,6 +1,6 @@
 id = "bartek.tunnel"
 name = "Tunnel"
-version = "0.1.0"
+version = "1.0.0"
 description = "Port forwarding for localhost: forward a local port (or a local URL) through a secure tunnel and get a public HTTPS link to share. Show a dev server to a teammate, test a webhook or open your app on a phone, ngrok-style, without leaving the IDE. Uses Cloudflare Tunnel quick tunnels (cloudflared, free, no account), Microsoft Dev Tunnels (devtunnel, private, organization or public links that can keep their URL) or Tailscale serve and Funnel (tailscale, links for your tailnet or the internet): run \"Forward a Port...\", enter 3000 or localhost:5173, pick the provider, and the link is copied to your clipboard."
 authors = ["Bartek Czyż"]
 license = "Apache-2.0"

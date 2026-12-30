@@ -1,6 +1,6 @@
 id = "bartek.git-branch-cleaner"
 name = "Git Branch Cleaner"
-version = "0.1.4"
+version = "1.0.0"
 description = "Deletes local Git branches that have no upstream or whose upstream is gone. Branches already merged into HEAD are pre-selected; unmerged ones are force-deleted only after confirmation."
 authors = ["Bartek Czyż"]
 license = "Apache-2.0"

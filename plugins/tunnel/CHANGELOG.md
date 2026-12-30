@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0](https://github.com/bartekczyz/openidea-plugins/compare/tunnel-v0.1.0...tunnel-v1.0.0) (2026-12-30)
+
+
+### Features
+
+* **tunnel:** first stable release ([05f6f61](https://github.com/bartekczyz/openidea-plugins/commit/05f6f617b543c212fba87c37702e432e62f5867a))
+
 ## [0.1.0](https://github.com/bartekczyz/openidea-plugins/compare/tunnel-v0.1.0...tunnel-v0.1.0) (2026-12-18)
 
 
