@@ -187,7 +187,7 @@ Move every plugin, the CLI and CI to a new `l0ng-ai/openidea` release `<tag>` to
 
 Releases come from Conventional Commits; nobody edits a version by hand.
 
-1. Merge commits to `main` with the plugin as scope. On 0.x: `fix` bumps the patch; `feat` and breaking changes (`!`) bump the minor. `docs`, `test`, `build`, `ci`, `chore`, `refactor` and `style` release nothing on their own.
+1. Merge commits to `main` with the plugin as scope. `fix` bumps the patch, `feat` the minor and a breaking change (`!`) the major (on 0.x: the minor). `docs`, `test`, `build`, `ci`, `chore`, `refactor` and `style` release nothing on their own.
 2. release-please opens (or updates) the PR `chore(main): release <name> <version>`. Review the version and `plugins/<name>/CHANGELOG.md` in it.
 3. Merge it. release-please tags `<name>-v<version>`, creates the GitHub release and starts `release.yml` on the tag.
 4. `release.yml` checks the tag against `plugin.toml`, tests, builds, signs with `OIPLUGIN_KEY`, runs `openidea-plugin check`, uploads `bartek.<name>-<version>.oiplugin` to the release and opens the registry PR on `l0ng-ai/openidea-plugins` from `bartekczyz/openidea-plugins-registry`. Watch it:
